@@ -1,0 +1,385 @@
+// AI Office API — Cloudflare Worker + D1 (ai-office-db)
+// 개인용 "AI 비서실 + AI 단톡방" 백엔드. 모든 /api/* 요청은 X-API-Key 가 Worker secret ACCESS_KEY 와 일치해야 합니다.
+// 프론트엔드(GitHub Pages)에는 어떤 비밀값도 들어가지 않습니다.
+
+class HttpError extends Error {
+  constructor(message, status = 400) {
+    super(message);
+    this.status = status;
+  }
+}
+
+const AGENTS = ['pickle', 'claude', 'muse', 'gpt', 'gemini'];
+// 멘션: 영문 핸들(@claude)과 한국어 이름(@클로드)을 모두 인정합니다.
+const ALIASES = {
+  all: 'all', 전체: 'all', 모두: 'all', 다들: 'all',
+  pickle: 'pickle', 피클: 'pickle',
+  claude: 'claude', 클로드: 'claude', 클로드코드: 'claude', '클로드 코드': 'claude', codex: 'gpt',
+  muse: 'muse', 뮤즈: 'muse', 뮤즈ai: 'muse',
+  gpt: 'gpt', 챗gpt: 'gpt', '챗gpt': 'gpt', chatgpt: 'gpt', 코덱스: 'gpt',
+  gemini: 'gemini', 제미나이: 'gemini', 제미니: 'gemini', '제미나이ai': 'gemini',
+};
+const MENTION_TOKEN_RE = /@([^\s@,.;:!?()\[\]{}"'<>]{1,20})/g;
+const MAX_TEXT = 8000;
+
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    const path = url.pathname.replace(/\/+$/, '') || '/';
+    const method = request.method.toUpperCase();
+    const allowed = resolveOrigin(env, request.headers.get('Origin'));
+
+    if (method === 'OPTIONS') {
+      return new Response(null, { status: 204, headers: preflightHeaders(allowed) });
+    }
+
+    const respond = (body, status = 200) =>
+      new Response(JSON.stringify(body), {
+        status,
+        headers: { 'content-type': 'application/json; charset=utf-8', ...corsHeaders(allowed) },
+      });
+
+    if (path === '/health' || path === '/') {
+      return respond({ ok: true, service: 'ai-office-api', agents: AGENTS, time: new Date().toISOString() });
+    }
+
+    try {
+      // --- auth ---------------------------------------------------------
+      if (!env.ACCESS_KEY) return respond({ error: 'ACCESS_KEY secret is not set on the Worker' }, 500);
+      if (!(await authorized(request, url, env.ACCESS_KEY))) {
+        return respond({ error: 'unauthorized', hint: 'send header X-API-Key: <ACCESS_KEY>' }, 401);
+      }
+      if (!env.DB) return respond({ error: 'D1 binding DB is missing' }, 500);
+
+      // --- routes -------------------------------------------------------
+      if (path === '/api/auth' && method === 'GET') {
+        return respond({ ok: true, agents: AGENTS });
+      }
+
+      if (path === '/api/state' && method === 'GET') {
+        return respond(await getState(env.DB, url));
+      }
+
+      if (path === '/api/messages' && method === 'GET') {
+        const agent = url.searchParams.get('agent');
+        if (agent) await touch(env.DB, agent);
+        return respond({ messages: await listMessages(env.DB, url) });
+      }
+
+      if (path === '/api/messages' && method === 'POST') {
+        return respond(await postMessage(env.DB, await body(request)), 201);
+      }
+
+      if (path === '/api/pending' && method === 'GET') {
+        const agent = (url.searchParams.get('agent') || '').toLowerCase();
+        if (!AGENTS.includes(agent)) return respond({ error: `agent must be one of ${AGENTS.join(', ')}` }, 400);
+        await touch(env.DB, agent);
+        const mark = url.searchParams.get('mark') === '1' || url.searchParams.get('mark') === 'true';
+        const limit = clamp(url.searchParams.get('limit'), 200, 1, 200);
+        const rows = await env.DB.prepare(
+          `SELECT m.* FROM inbox i JOIN messages m ON m.id = i.message_id
+           WHERE i.agent = ? AND i.read = 0 ORDER BY m.id LIMIT ?`
+        ).bind(agent, limit).all();
+        const messages = rows.results || [];
+        if (mark && messages.length) {
+          const ids = messages.map((m) => m.id);
+          await env.DB.prepare(
+            `UPDATE inbox SET read = 1 WHERE agent = ? AND message_id IN (${ids.map(() => '?').join(',')})`
+          ).bind(agent, ...ids).run();
+        }
+        return respond({ agent, count: messages.length, pending: messages, marked: mark });
+      }
+
+      if (path === '/api/agents/status' && method === 'POST') {
+        const b = await body(request);
+        const agent = String(b.agent || '').toLowerCase();
+        if (!AGENTS.includes(agent)) return respond({ error: `agent must be one of ${AGENTS.join(', ')}` }, 400);
+        const status = ['online', 'idle', 'working', 'offline'].includes(b.status) ? b.status : 'online';
+        await env.DB.prepare(
+          `INSERT INTO agent_status (agent, status, note, updated_at) VALUES (?,?,?,?)
+           ON CONFLICT(agent) DO UPDATE SET status=excluded.status, note=excluded.note, updated_at=excluded.updated_at`
+        ).bind(agent, status, trim(b.note), nowIso()).run();
+        return respond({ ok: true, agent, status });
+      }
+
+      // --- generic collections -------------------------------------------
+      const coll = path.match(/^\/api\/(todos|notes|schedule|subs|agendas)(?:\/(\d+))?$/);
+      if (coll) {
+        const table = coll[1];
+        const id = coll[2] ? Number(coll[2]) : null;
+        return respond(await crud(env.DB, table, method, id, request, url));
+      }
+
+      if (path === '/api/sample' && method === 'POST') {
+        return respond(await clearSample(env.DB));
+      }
+
+      return respond({ error: 'not found', path, method }, 404);
+    } catch (err) {
+      const status = err && err.status ? err.status : 500;
+      return respond({ error: String(err && err.message ? err.message : err) }, status);
+    }
+  },
+};
+
+/* ------------------------------------------------------------------ auth */
+
+async function authorized(request, url, key) {
+  const header = request.headers.get('X-API-Key') || bearer(request.headers.get('Authorization')) ||
+    url.searchParams.get('key');
+  if (!header) return false;
+  return timingSafeEqual(header, key);
+}
+
+function bearer(v) {
+  if (!v) return null;
+  const m = /^Bearer\s+(.+)$/i.exec(v.trim());
+  return m ? m[1].trim() : null;
+}
+
+function timingSafeEqual(a, b) {
+  const x = new TextEncoder().encode(String(a));
+  const y = new TextEncoder().encode(String(b));
+  let diff = x.length ^ y.length;
+  const len = Math.max(x.length, y.length);
+  for (let i = 0; i < len; i++) diff |= (x[i] || 0) ^ (y[i] || 0);
+  return diff === 0;
+}
+
+function resolveOrigin(env, origin) {
+  const list = String(env.ALLOWED_ORIGINS || 'https://gmeslee.github.io,http://localhost:8080,http://127.0.0.1:8080')
+    .split(',').map((s) => s.trim()).filter(Boolean);
+  if (list.includes('*')) return '*';
+  if (origin && list.includes(origin)) return origin;
+  return list[0] || 'https://gmeslee.github.io';
+}
+
+const corsHeaders = (allowed) => ({
+  'Access-Control-Allow-Origin': allowed,
+  'Vary': 'Origin',
+  'Cache-Control': 'no-store',
+});
+
+const preflightHeaders = (allowed) => ({
+  ...corsHeaders(allowed),
+  'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
+  'Access-Control-Allow-Headers': 'Content-Type, X-API-Key, Authorization',
+  'Access-Control-Max-Age': '86400',
+});
+
+/* --------------------------------------------------------------- helpers */
+
+const nowIso = () => new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
+const trim = (v) => (v == null ? null : String(v).slice(0, MAX_TEXT));
+
+async function body(request) {
+  const text = await request.text();
+  if (!text) return {};
+  try {
+    const parsed = JSON.parse(text);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    throw new HttpError('request body must be JSON');
+  }
+}
+
+const clamp = (v, dflt, min, max) => {
+  if (v === null || v === undefined || v === '') return dflt;
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.min(Math.max(Math.trunc(n), min), max) : dflt;
+};
+
+function extractMentions(content, extra) {
+  const found = new Set();
+  for (const m of String(content || '').matchAll(MENTION_TOKEN_RE)) {
+    const token = m[1];
+    for (let len = token.length; len >= 1; len--) {
+      const cand = token.slice(0, len);
+      const hit = ALIASES[cand] || ALIASES[cand.toLowerCase()];
+      if (hit) { found.add(hit); break; }
+    }
+  }
+  for (const a of Array.isArray(extra) ? extra : []) {
+    const v = String(a).replace(/^@/, '').trim();
+    const hit = ALIASES[v] || ALIASES[v.toLowerCase()];
+    if (hit) found.add(hit);
+  }
+  return [...found];
+}
+
+async function touch(db, agent) {
+  if (!AGENTS.includes(agent)) return;
+  await db.prepare(
+    `INSERT INTO agent_status (agent, status, updated_at) VALUES (?, 'online', ?)
+     ON CONFLICT(agent) DO UPDATE SET status='online', updated_at=excluded.updated_at`
+  ).bind(agent, nowIso()).run();
+}
+
+/* ------------------------------------------------------------------ data */
+
+async function listMessages(db, url) {
+  const room = url.searchParams.get('room') || 'main';
+  const since = Number(url.searchParams.get('since') || 0) || 0;
+  const limit = clamp(url.searchParams.get('limit'), 200, 1, 500);
+  const rows = await db.prepare(
+    `SELECT * FROM messages WHERE room = ? AND id > ? ORDER BY id DESC LIMIT ?`
+  ).bind(room, since, limit).all();
+  return (rows.results || []).reverse();
+}
+
+async function postMessage(db, b) {
+  const content = trim(b.content);
+  if (!content || !content.trim()) throw new HttpError('content is required');
+  const agent = String(b.agent || 'user').toLowerCase();
+  if (agent !== 'user' && !AGENTS.includes(agent)) throw new HttpError('unknown agent');
+  const room = String(b.room || 'main').slice(0, 40) || 'main';
+  const mentions = extractMentions(content, b.mentions);
+  const replyTo = b.reply_to ? Number(b.reply_to) : null;
+  const kind = ['chat', 'system', 'note'].includes(b.kind) ? b.kind : 'chat';
+  const res = await db.prepare(
+    `INSERT INTO messages (room, agent, content, mentions, reply_to, kind, created_at) VALUES (?,?,?,?,?,?,?)`
+  ).bind(room, agent, content, JSON.stringify(mentions), replyTo, kind, nowIso()).run();
+  const id = res.meta && res.meta.last_row_id;
+  const targets = mentions.includes('all') ? AGENTS.filter((a) => a !== agent) : mentions.filter((a) => a !== agent);
+  for (const a of targets) {
+    await db.prepare(`INSERT OR IGNORE INTO inbox (agent, message_id) VALUES (?, ?)`).bind(a, id).run();
+  }
+  if (agent !== 'user') await touch(db, agent);
+  const row = await db.prepare('SELECT * FROM messages WHERE id = ?').bind(id).first();
+  row.mentions = mentions;
+  return { ok: true, message: row, notified: targets };
+}
+
+async function getState(db, url) {
+  const limit = clamp(url.searchParams.get('limit'), 200, 1, 500);
+  const [msgs, todos, notes, sched, subs, ags, st] = await Promise.all([
+    db.prepare(`SELECT * FROM messages WHERE room = ? ORDER BY id DESC LIMIT ?`).bind(url.searchParams.get('room') || 'main', limit).all(),
+    db.prepare(`SELECT * FROM todos ORDER BY status='done', priority, COALESCE(due_date,'9999'), id DESC`).all(),
+    db.prepare(`SELECT * FROM notes ORDER BY pinned DESC, id DESC`).all(),
+    db.prepare(`SELECT * FROM schedule ORDER BY COALESCE(start_at,'9999')`).all(),
+    db.prepare(`SELECT * FROM subs ORDER BY COALESCE(next_date,'9999')`).all(),
+    db.prepare(`SELECT * FROM agendas WHERE status='open' ORDER BY pinned DESC, id DESC`).all(),
+    db.prepare(`SELECT * FROM agent_status`).all(),
+  ]);
+  const pendingCounts = await db.prepare(
+    `SELECT agent, COUNT(*) AS c FROM inbox WHERE read = 0 GROUP BY agent`
+  ).all();
+  return {
+    ok: true,
+    server_time: nowIso(),
+    messages: (msgs.results || []).reverse(),
+    todos: todos.results || [],
+    notes: notes.results || [],
+    schedule: sched.results || [],
+    subs: subs.results || [],
+    agendas: ags.results || [],
+    agents: st.results || [],
+    pending_counts: Object.fromEntries((pendingCounts.results || []).map((r) => [r.agent, r.c])),
+  };
+}
+
+const TABLES = {
+  todos: {
+    fields: {
+      title: (v) => trim(v), note: (v) => trim(v),
+      status: (v) => (['todo', 'doing', 'done'].includes(v) ? v : 'todo'),
+      priority: (v) => clamp(v, 2, 1, 3), due_date: (v) => (v ? String(v).slice(0, 10) : null),
+    },
+    required: ['title'],
+    order: `status='done', priority, COALESCE(due_date,'9999'), id DESC`,
+  },
+  notes: {
+    fields: { title: (v) => trim(v), body: (v) => trim(v), pinned: (v) => (v ? 1 : 0) },
+    required: [],
+    order: `pinned DESC, id DESC`,
+  },
+  schedule: {
+    fields: {
+      title: (v) => trim(v), start_at: (v) => (v ? String(v) : null), end_at: (v) => (v ? String(v) : null),
+      place: (v) => trim(v), note: (v) => trim(v),
+    },
+    required: ['title'],
+    order: `COALESCE(start_at,'9999')`,
+  },
+  subs: {
+    fields: {
+      name: (v) => trim(v), amount: (v) => clamp(v, 0, 0, 100000000),
+      cycle: (v) => (['monthly', 'yearly', 'weekly', 'once'].includes(v) ? v : 'monthly'),
+      next_date: (v) => (v ? String(v).slice(0, 10) : null),
+      points: (v) => clamp(v, 0, 0, 100000000), note: (v) => trim(v),
+    },
+    required: ['name'],
+    order: `COALESCE(next_date,'9999')`,
+  },
+  agendas: {
+    fields: {
+      title: (v) => trim(v), body: (v) => trim(v),
+      status: (v) => (['open', 'closed'].includes(v) ? v : 'open'), pinned: (v) => (v ? 1 : 0),
+    },
+    required: ['title'],
+    order: `pinned DESC, id DESC`,
+  },
+};
+
+async function crud(db, table, method, id, request, url) {
+  const spec = TABLES[table];
+  const stamp = nowIso();
+
+  if (method === 'GET') {
+    const cond = table === 'agendas' && url.searchParams.get('all') !== '1' ? `WHERE status='open'` : '';
+    const rows = await db.prepare(`SELECT * FROM ${table} ${cond} ORDER BY ${spec.order}`).all();
+    return { ok: true, [table]: rows.results || [] };
+  }
+
+  const b = method === 'POST' || method === 'PATCH' ? await body(request) : {};
+
+  if (method === 'POST') {
+    const cols = [], vals = [];
+    for (const [k, cast] of Object.entries(spec.fields)) {
+      if (k in b) { cols.push(k); vals.push(cast(b[k])); }
+    }
+    for (const req of spec.required) {
+      if (!(req in b) || !String(b[req] || '').trim()) throw new HttpError(`${req} is required`);
+    }
+    if ('is_sample' in b) { cols.push('is_sample'); vals.push(b.is_sample ? 1 : 0); }
+    if (!cols.length) throw new HttpError('nothing to insert');
+    const res = await db.prepare(
+      `INSERT INTO ${table} (${cols.join(',')}) VALUES (${cols.map(() => '?').join(',')})`
+    ).bind(...vals).run();
+    const row = await db.prepare(`SELECT * FROM ${table} WHERE id = ?`).bind(res.meta.last_row_id).first();
+    return { ok: true, row };
+  }
+
+  if (method === 'PATCH') {
+    if (!id) throw new HttpError('id is required');
+    const sets = [], vals = [];
+    for (const [k, cast] of Object.entries(spec.fields)) {
+      if (k in b) { sets.push(`${k} = ?`); vals.push(cast(b[k])); }
+    }
+    if (table === 'todos' || table === 'notes') { sets.push('updated_at = ?'); vals.push(stamp); }
+    if (table === 'agendas' && b.status === 'closed') { sets.push('closed_at = ?'); vals.push(stamp); }
+    if (!sets.length) throw new HttpError('nothing to update');
+    await db.prepare(`UPDATE ${table} SET ${sets.join(', ')} WHERE id = ?`).bind(...vals, id).run();
+    const row = await db.prepare(`SELECT * FROM ${table} WHERE id = ?`).bind(id).first();
+    if (!row) return { error: 'not found', id };
+    return { ok: true, row };
+  }
+
+  if (method === 'DELETE') {
+    if (!id) throw new HttpError('id is required');
+    await db.prepare(`DELETE FROM ${table} WHERE id = ?`).bind(id).run();
+    return { ok: true, deleted: id };
+  }
+
+  throw new HttpError(`method ${method} not allowed`, 405);
+}
+
+async function clearSample(db) {
+  const out = {};
+  for (const t of ['messages', 'agendas', 'todos', 'notes', 'schedule', 'subs']) {
+    const r = await db.prepare(`DELETE FROM ${t} WHERE is_sample = 1`).run();
+    out[t] = r.meta && typeof r.meta.changes === 'number' ? r.meta.changes : null;
+  }
+  await db.prepare('DELETE FROM inbox WHERE message_id NOT IN (SELECT id FROM messages)').run();
+  return { ok: true, deleted: out };
+}
