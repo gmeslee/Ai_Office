@@ -106,7 +106,7 @@
   @media (hover:none){ .replybtn{opacity:.6} }
   .msg .meta time{font-size:11px; color:var(--dim)}
 
-  .composer{position:sticky; bottom:0; background:linear-gradient(180deg,rgba(11,15,20,0),rgba(11,15,20,.92) 30%); padding:8px 0 2px}
+  .composer{position:sticky; bottom:0; background:linear-gradient(180deg,rgba(20,27,36,0),var(--card) 16%); padding:10px 0 2px}
   .mentions{display:flex; gap:6px; overflow-x:auto; padding-bottom:8px; scrollbar-width:none}
   .mentions::-webkit-scrollbar{display:none}
   .chip{padding:5px 10px; border-radius:999px; border:1px solid var(--line); background:var(--card); font-size:12.5px; font-weight:600; color:#c3d2e4; white-space:nowrap}
@@ -589,7 +589,7 @@
     $('#statRow').innerHTML = `
       <div class="box"><div class="k">남은 할 일</div><div class="v">${openT}<small>/${t.length}</small></div></div>
       <div class="box"><div class="k">다음 일정</div><div class="v" style="font-size:13.5px;line-height:1.35">${nextSch ? esc(nextSch.title) + '<br><small>' + fmtDate(nextSch.start_at) + '</small>' : '<span style="color:var(--dim);font-size:13px">없음</span>'}</div></div>
-      <div class="box"><div class="k">다음 결제</div><div class="v" style="font-size:13.5px;line-height:1.35">${nextSub ? esc(nextSub.name.slice(0, 10)) + '<br><small>' + fmtDate(nextSub.next_date) + '</small>' : '<span style="color:var(--dim);font-size:13px">없음</span>'}</div></div>
+      <div class="box"><div class="k">다음 결제</div><div class="v" style="font-size:13.5px;line-height:1.35">${nextSub ? esc(nextSub.name) + '<br><small>' + fmtDate(nextSub.next_date) + '</small>' : '<span style="color:var(--dim);font-size:13px">없음</span>'}</div></div>
       <div class="box"><div class="k">포인트</div><div class="v">${won(points)}<small>점</small></div></div>`;
 
     $('#schedCnt').textContent = s.length ? s.length + '개' : '';

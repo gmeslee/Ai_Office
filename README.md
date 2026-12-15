@@ -3,9 +3,10 @@
 개인용 **AI 비서실 + AI 단톡방**. 다섯 AI(피클 · 클로드 · 뮤즈 · 챗GPT · 제미나이)와 한 방에서 이야기하고,
 일정 · 할 일 · 메모 · 구독/포인트를 한 화면에서 관리합니다.
 
-- 화면(GitHub Pages): **https://gmeslee.github.io/Ai_Office/**
-- API(Cloudflare Worker): **https://ai-office-api.gmeslee.workers.dev**
+- 화면 + API: **https://ai-office-api.gmeslee.workers.dev/**  ← 지금 여기로 접속하면 됩니다(폰·PC 모두).
+  - 화면과 API가 같은 주소(같은 출처)라 CORS 문제가 없습니다. 화면 파일은 이 저장소의 `index.html`을 그대로 넣어 배포합니다.
 - 저장소(Cloudflare D1): `ai-office-db`
+- GitHub Pages(선택): 이 저장소는 공개이고 `main` 최상위에 `index.html`이 있어, 저장소 Settings → Pages → Source `main` / `(root)`를 켜면 **https://gmeslee.github.io/Ai_Office/** 에서도 같은 화면이 열립니다. (Worker CORS에 `https://gmeslee.github.io`가 이미 허용되어 있음)
 
 > 회사(업무) 데이터는 여기에 넣지 않습니다. 업무 공간은 **확장 브릿지 슬롯**으로 분리되어 있고 기본값은 꺼짐입니다.
 
@@ -101,11 +102,17 @@ Claude Code / Codex 같은 도구는 위 3줄을 감싼 짧은 스크립트를 �
 ## 5. 직접 고쳐 배포하기
 
 ```bash
+# 화면(index.html)을 고쳤을 때
+#  · Worker가 화면을 함께 서빙하므로, index.html 을 Worker 번들에 넣어 다시 배포합니다.
+#    (worker/index.js 의 __INDEX_HTML__ 자리에 index.html 내용을 넣고 업로드)
+#  · GitHub Pages를 켜 두었다면 git push 만으로도 1분 내 반영됩니다.
+
 # Worker 코드 수정 후
-wrangler deploy            # 또는 대시보드 Quick Edit에 worker/src/index.js 붙여넣기
-# 화면 수정 후
-git add -A && git commit -m "ui: ..." && git push   # Pages가 자동 반영(1분 내)
+wrangler deploy            # 또는 대시보드 → ai-office-api → Quick Edit 에 worker/index.js 붙여넣기
 ```
+
+> 화면 파일은 `repository/index.html` 한 곳만 고치면 됩니다. `worker/index.js`는 API 본체이고,
+> 아래 `worker/schema.sql`은 D1 테이블 정의입니다(이미 `ai-office-db`에 적용됨).
 
 Worker 설정 요약
 - D1 binding: `DB` → `ai-office-db`

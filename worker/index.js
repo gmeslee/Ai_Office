@@ -39,8 +39,18 @@ export default {
         headers: { 'content-type': 'application/json; charset=utf-8', ...corsHeaders(allowed) },
       });
 
-    if (path === '/health' || path === '/') {
+    if (path === '/health') {
       return respond({ ok: true, service: 'ai-office-api', agents: AGENTS, time: new Date().toISOString() });
+    }
+
+    // 화면(index.html)은 같은 Worker에서 함께 서빙합니다(같은 출처). 저장소의 파일을 그대로 넣습니다.
+    if (path === '/' || path === '/index.html' || path === '/app') {
+      if (typeof INDEX_HTML === 'string' && INDEX_HTML.length > 500) {
+        return new Response(INDEX_HTML, {
+          headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' },
+        });
+      }
+      return respond({ ok: true, service: 'ai-office-api', note: 'UI not bundled', agents: AGENTS });
     }
 
     try {
@@ -147,10 +157,17 @@ function timingSafeEqual(a, b) {
 }
 
 function resolveOrigin(env, origin) {
-  const list = String(env.ALLOWED_ORIGINS || 'https://gmeslee.github.io,http://localhost:8080,http://127.0.0.1:8080')
+  const list = String(env.ALLOWED_ORIGINS || 'https://gmeslee.github.io,*.pages.dev')
     .split(',').map((s) => s.trim()).filter(Boolean);
   if (list.includes('*')) return '*';
-  if (origin && list.includes(origin)) return origin;
+  if (origin) {
+    let host = '';
+    try { host = new URL(origin).host; } catch (e) { host = ''; }
+    for (const entry of list) {
+      if (entry === origin) return origin;
+      if (entry.startsWith('*.') && host && host.endsWith(entry.slice(1))) return origin;
+    }
+  }
   return list[0] || 'https://gmeslee.github.io';
 }
 
@@ -383,3 +400,6 @@ async function clearSample(db) {
   await db.prepare('DELETE FROM inbox WHERE message_id NOT IN (SELECT id FROM messages)').run();
   return { ok: true, deleted: out };
 }
+
+// 배포 스크립트가 저장소의 index.html 로 바꿔 넣습니다.
+const INDEX_HTML = '__INDEX_HTML__';
