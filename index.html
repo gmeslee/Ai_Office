@@ -494,6 +494,11 @@
   }
 
   /* ---------------- render ---------------- */
+  let _lastAgentsKey = '';
+  let _lastAgendaKey = '';
+  let _lastChatKey = '';
+  let _lastDeskKey = '';
+
   function render() {
     renderAgents();
     renderAgenda();
@@ -513,6 +518,9 @@
   }
 
   function renderAgents() {
+    const key = JSON.stringify(AGENTS.map(a => [a.id, agentStatus(a), state.pending_counts[a.id] || 0]));
+    if (key === _lastAgentsKey) return;
+    _lastAgentsKey = key;
     const bar = $('#agentBar');
     bar.innerHTML = AGENTS.map(a => {
       const st = agentStatus(a);
@@ -528,6 +536,9 @@
   function renderAgenda() {
     const wrap = $('#agendaWrap');
     const open = state.agendas.filter(a => a.status === 'open');
+    const key = JSON.stringify(open);
+    if (key === _lastAgendaKey) return;
+    _lastAgendaKey = key;
     if (!open.length) { wrap.innerHTML = ''; return; }
     wrap.innerHTML = open.map(a => `
       <div class="card agenda" data-id="${a.id}">
@@ -554,10 +565,16 @@
   function renderChat() {
     const list = $('#chatList');
     const msgs = state.messages;
+    const key = JSON.stringify(msgs.map(m => [m.id, m.content, m.reply_to]));
+    if (key === _lastChatKey) return;
+    const isInitial = _lastChatKey === '';
+    _lastChatKey = key;
     $('#chatCnt').textContent = msgs.length ? msgs.length + '개' : '';
     if (!msgs.length) { list.innerHTML = '<div class="empty">아직 메시지가 없습니다. 아래에 적고 @ 로 불러 보세요.</div>'; return; }
     const byId = Object.fromEntries(msgs.map(m => [m.id, m]));
-    const nearBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 80;
+    const prevY = window.scrollY;
+    const doc = document.documentElement;
+    const nearBottom = (doc.scrollHeight - window.scrollY - window.innerHeight) < 120;
     list.innerHTML = msgs.map(m => {
       const isUser = m.agent === 'user';
       const a = AGENT_MAP[m.agent];
@@ -577,11 +594,19 @@
       </div>`;
     }).join('');
     $$('[data-reply]', list).forEach(b => b.onclick = () => setReply(Number(b.dataset.reply)));
-    if (nearBottom) list.scrollIntoView({ block: 'end' });
+    const chatActive = $('#panel-chat')?.classList.contains('active') ?? true;
+    if (!isInitial && chatActive && nearBottom) {
+      list.scrollIntoView({ block: 'end' });
+    } else if (!isInitial) {
+      window.scrollTo(0, prevY);
+    }
   }
 
   function renderDesk() {
     const t = state.todos, s = state.schedule, n = state.notes, b = state.subs;
+    const deskKey = JSON.stringify([t, s, n, b]);
+    if (deskKey === _lastDeskKey) return;
+    _lastDeskKey = deskKey;
     const openT = t.filter(x => x.status !== 'done').length;
     const nextSub = b.filter(x => x.next_date).sort((x, y) => x.next_date.localeCompare(y.next_date))[0];
     const nextSch = s.filter(x => x.start_at && dt(x.start_at) > new Date(Date.now() - 3600e3)).sort((x, y) => x.start_at.localeCompare(y.start_at))[0];
