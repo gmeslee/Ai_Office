@@ -1,0 +1,17 @@
+# --- 비밀값·로컬 설정 (절대 커밋하지 않음) ---------------------------------
+.env
+.env.local
+.env.*.local
+pc-bridge/.env
+pc-bridge/.env.*
+!pc-bridge/.env.example
+pc-bridge/.bridge-state.json
+pc-bridge/*.log
+
+# --- OS / 편집기 / 패키지 ----------------------------------------------------
+node_modules/
+__pycache__/
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
