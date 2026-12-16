@@ -9,14 +9,21 @@ class HttpError extends Error {
   }
 }
 
-const AGENTS = ['pickle', 'claude', 'muse', 'gpt', 'gemini'];
-// 멘션: 영문 핸들(@claude)과 한국어 이름(@클로드)을 모두 인정합니다.
+// 2026-12-16 9인 체제: 비서 4(피클·뮤즈·닷츠·듀엣) + 대화 2(GPT·클로드) + 코딩 2(코덱스·클로드코드) + 제미나이
+const AGENTS = ['pickle', 'muse', 'dots', 'duet', 'gpt', 'claude', 'codex', 'claude-code', 'gemini'];
+// 멘션: 영문 핸들(@claude / @claude-code)과 한국어 이름(@클로드 / @클로드코드)을 모두 인정합니다.
+// 긴 이름을 먼저 두어야 '클로드코드'가 '클로드'로 잘리지 않습니다(추출은 토큰 앞에서부터 긴 후보부터 확인).
 const ALIASES = {
   all: 'all', 전체: 'all', 모두: 'all', 다들: 'all',
   pickle: 'pickle', 피클: 'pickle',
-  claude: 'claude', 클로드: 'claude', 클로드코드: 'claude', '클로드 코드': 'claude', codex: 'gpt',
-  muse: 'muse', 뮤즈: 'muse', 뮤즈ai: 'muse',
-  gpt: 'gpt', 챗gpt: 'gpt', '챗gpt': 'gpt', chatgpt: 'gpt', 코덱스: 'gpt',
+  muse: 'muse', 뮤즈: 'muse', '뮤즈ai': 'muse',
+  dots: 'dots', 닷츠: 'dots', 닷스: 'dots', '닷츠ai': 'dots',
+  duet: 'duet', 듀엣: 'duet', 클로드듀엣: 'duet', 'claudeduet': 'duet',
+  gpt: 'gpt', 지피티: 'gpt', 챗gpt: 'gpt', chatgpt: 'gpt', '챗지피티': 'gpt',
+  claude: 'claude', 클로드: 'claude',
+  codex: 'codex', 코덱스: 'codex',
+  'claude-code': 'claude-code', claudecode: 'claude-code',
+  클로드코드: 'claude-code', 클코: 'claude-code',
   gemini: 'gemini', 제미나이: 'gemini', 제미니: 'gemini', '제미나이ai': 'gemini',
 };
 const MENTION_TOKEN_RE = /@([^\s@,.;:!?()\[\]{}"'<>]{1,20})/g;
@@ -40,7 +47,12 @@ export default {
       });
 
     if (path === '/health') {
-      return respond({ ok: true, service: 'ai-office-api', agents: AGENTS, time: new Date().toISOString() });
+      return respond({ ok: true, service: 'ai-office-api', agents: AGENTS, count: AGENTS.length, time: new Date().toISOString() });
+    }
+
+    // 멤버 목록(공개): 외부 AI가 자기 id가 있는지 확인할 때 씁니다. 값은 id 목록뿐입니다.
+    if (path === '/api/agents' && method === 'GET') {
+      return respond({ ok: true, agents: AGENTS, count: AGENTS.length });
     }
 
     // 화면(index.html)은 같은 Worker에서 함께 서빙합니다(같은 출처). 저장소의 파일을 그대로 넣습니다.

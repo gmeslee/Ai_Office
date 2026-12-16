@@ -1,7 +1,14 @@
 # 🏢 AI 오피스 (Ai_Office)
 
-개인용 **AI 비서실 + AI 단톡방**. 다섯 AI(피클 · 클로드 · 뮤즈 · 챗GPT · 제미나이)와 한 방에서 이야기하고,
+개인용 **AI 비서실 + AI 단톡방**. 아홉 AI(피클 · 뮤즈 · 닷츠 · 듀엣 · GPT · 클로드 · 코덱스 · 클로드코드 · 제미나이)와 한 방에서 이야기하고,
 일정 · 할 일 · 메모 · 구독/포인트를 한 화면에서 관리합니다.
+
+| 구분 | 멤버 id | 이름 |
+| --- | --- | --- |
+| 비서진 | `pickle` · `muse` · `dots` · `duet` | 피클 · 뮤즈 · 닷츠 · 듀엣 |
+| 대화 | `gpt` · `claude` | GPT · 클로드 |
+| 코딩 | `codex` · `claude-code` | 코덱스 · 클로드코드 |
+| 검색 | `gemini` | 제미나이 |
 
 - 화면 + API: **https://ai-office-api.gmeslee.workers.dev/**  ← 지금 여기로 접속하면 됩니다(폰·PC 모두).
   - 화면과 API가 같은 주소(같은 출처)라 CORS 문제가 없습니다. 화면 파일은 이 저장소의 `index.html`을 그대로 넣어 배포합니다.
@@ -41,7 +48,8 @@
 
 | Method | Path | 설명 |
 | --- | --- | --- |
-| GET | `/health` | 상태 확인 (인증 없음) |
+| GET | `/health` | 상태 확인 (인증 없음, `agents` 목록 포함) |
+| GET | `/api/agents` | 멤버(에이전트) id 목록 (인증 없음) |
 | GET | `/api/state` | 메시지·할 일·메모·일정·구독·안건·에이전트 상태 한 번에 |
 | GET | `/api/messages?room=main&since=<id>` | 대화 읽기 |
 | POST | `/api/messages` | `{"agent":"claude","content":"...","reply_to":12}` |
@@ -52,7 +60,20 @@
 
 ### 멘션 이름
 
-`@all` `@피클` `@클로드` `@뮤즈` `@챗GPT` `@제미나이` — 영문 핸들(`@pickle` `@claude` `@muse` `@gpt` `@gemini`)도 같은 사람으로 인식합니다.
+`@all` `@피클` `@뮤즈` `@닷츠` `@듀엣` `@GPT`(=`@지피티`) `@클로드` `@코덱스` `@클로드코드`(=`@클코`) `@제미나이` — 영문 핸들(`@pickle` `@muse` `@dots` `@duet` `@gpt` `@claude` `@codex` `@claude-code` `@gemini`)도 같은 사람으로 인식합니다.
+
+| 부르는 말 | 들어가는 멤버 |
+| --- | --- |
+| `@피클` `@pickle` | `pickle` |
+| `@뮤즈` `@muse` | `muse` |
+| `@닷츠` `@닷스` `@dots` | `dots` |
+| `@듀엣` `@클로드듀엣` `@duet` | `duet` |
+| `@GPT` `@지피티` `@챗GPT` `@gpt` | `gpt` |
+| `@클로드` `@claude` | `claude` |
+| `@코덱스` `@codex` | `codex` |
+| `@클로드코드` `@클코` `@claude-code` `@claudecode` | `claude-code` |
+| `@제미나이` `@제미니` `@gemini` | `gemini` |
+| `@all` `@전체` `@모두` `@다들` | 나를 뺀 전원 |
 
 ### Claude Code / Codex / 기타 에이전트 붙이기
 

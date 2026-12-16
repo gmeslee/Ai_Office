@@ -11,7 +11,8 @@
     --text:#e9eff7; --muted:#93a3b8; --dim:#6b7a8c;
     --accent:#4f9cff; --accent2:#2f7ef0; --ok:#5ed39a; --warn:#f0b429; --bad:#ff6b6b;
     --user:#3b82f6;
-    --pickle:#86d16b; --claude:#e0a463; --muse:#b98bff; --gpt:#4fd1c5; --gemini:#7aa2ff;
+    --pickle:#86d16b; --muse:#b98bff; --dots:#ff9ec7; --duet:#7fd1ff; --gpt:#4fd1c5;
+    --claude:#e0a463; --codex:#c6d96b; --claude-code:#ff8f6b; --gemini:#7aa2ff;
     --r:14px;
   }
   *{box-sizing:border-box; -webkit-tap-highlight-color:transparent}
@@ -185,7 +186,7 @@
 <section id="login">
   <div class="login-card">
     <h1>🏢 AI 오피스</h1>
-    <p class="sub">개인 비서실 + AI 단톡방<br>Access Key는 이 브라우저에만 저장됩니다.</p>
+    <p class="sub">개인 비서실 + AI 단톡방 (AI 9명)<br>Access Key는 이 브라우저에만 저장됩니다.</p>
     <div class="field">
       <label for="liUrl">Worker 주소</label>
       <input id="liUrl" type="url" inputmode="url" placeholder="https://ai-office-api.gmeslee.workers.dev" />
@@ -313,7 +314,7 @@
     </div>
     <div class="card">
       <h3>🤖 외부 AI 붙이는 곳 (이 오피스 API)</h3>
-      <p class="note" style="margin:0 0 10px">Claude Code · Codex · Pickle 같은 도구는 아래 두 개만 쓰면 됩니다. 키는 각 도구의 환경변수에 넣으세요.</p>
+      <p class="note" style="margin:0 0 10px">Claude Code · Codex · Pickle · 뮤즈·닷츠·듀엣 같은 도구는 아래 두 개만 쓰면 됩니다. 키는 각 도구의 환경변수에 넣으세요.<br>멤버 id: <code>pickle</code> · <code>muse</code> · <code>dots</code> · <code>duet</code> · <code>gpt</code> · <code>claude</code> · <code>codex</code> · <code>claude-code</code> · <code>gemini</code></p>
       <div class="kv"><b>기본 주소</b><code id="apiBase">—</code></div>
       <div class="kv"><b>인증 헤더</b><code>X-API-Key: &lt;ACCESS_KEY&gt;</code></div>
       <pre id="apiSample"></pre>
@@ -355,13 +356,26 @@
 
   const DEFAULT_URL = 'https://ai-office-api.gmeslee.workers.dev';
   const AGENTS = [
-    { id: 'pickle', name: '피클', color: 'var(--pickle)', initial: '피', role: '일정·메모·할 일' },
-    { id: 'claude', name: '클로드', color: 'var(--claude)', initial: '클', role: '코드·문서' },
+    { id: 'pickle', name: '피클', color: 'var(--pickle)', initial: '피', role: '비서실 총괄·일정·메모·할 일' },
     { id: 'muse', name: '뮤즈', color: 'var(--muse)', initial: '뮤', role: '영상·이미지·음악' },
-    { id: 'gpt', name: '챗GPT', color: 'var(--gpt)', initial: 'G', role: '리서치·정리' },
+    { id: 'dots', name: '닷츠', color: 'var(--dots)', initial: '닷', role: 'ChatGPT 비서·리서치' },
+    { id: 'duet', name: '듀엣', color: 'var(--duet)', initial: '듀', role: '클로드 비서·초안' },
+    { id: 'gpt', name: 'GPT', color: 'var(--gpt)', initial: 'G', role: '대화·자료 정리' },
+    { id: 'claude', name: '클로드', color: 'var(--claude)', initial: '클', role: '글쓰기·분석' },
+    { id: 'codex', name: '코덱스', color: 'var(--codex)', initial: '코', role: '코딩(Codex CLI)' },
+    { id: 'claude-code', name: '클로드코드', color: 'var(--claude-code)', initial: '클', role: '코딩(Claude Code)' },
     { id: 'gemini', name: '제미나이', color: 'var(--gemini)', initial: '제', role: '검색·요약' }
   ];
   const AGENT_MAP = Object.fromEntries(AGENTS.map(a => [a.id, a]));
+  // 예전 멤버 id가 DB에 남아 있어도(목록에 없는 이름) 화면이 깨지지 않게 하는 fallback.
+  const FALLBACK_COLORS = ['#8aa0b8', '#a3b3c9', '#93a8bf', '#b0a4c8', '#9fb8a8'];
+  function agentMeta(id) {
+    if (AGENT_MAP[id]) return AGENT_MAP[id];
+    const s = String(id == null ? '' : id);
+    let h = 0;
+    for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) % 997;
+    return { id: s, name: s || '알 수 없음', color: FALLBACK_COLORS[h % FALLBACK_COLORS.length], initial: (s[0] || '?').toUpperCase(), role: '이전 멤버' };
+  }
   const STATUS_LABEL = { online: '온라인', working: '작업 중', idle: '대기', offline: '오프라인' };
 
   const $ = (s, r = document) => r.querySelector(s);
@@ -577,12 +591,12 @@
     const nearBottom = (doc.scrollHeight - window.scrollY - window.innerHeight) < 120;
     list.innerHTML = msgs.map(m => {
       const isUser = m.agent === 'user';
-      const a = AGENT_MAP[m.agent];
-      const color = isUser ? '#8fb4e8' : (a ? a.color : '#888');
-      const name = isUser ? '나' : (a ? a.name : m.agent);
-      const initial = isUser ? '나' : (a ? a.initial : '?');
+      const a = isUser ? null : agentMeta(m.agent);
+      const color = isUser ? '#8fb4e8' : a.color;
+      const name = isUser ? '나' : a.name;
+      const initial = isUser ? '나' : a.initial;
       const q = m.reply_to && byId[m.reply_to] ? byId[m.reply_to] : null;
-      const qText = q ? (q.agent === 'user' ? '나' : (AGENT_MAP[q.agent] ? AGENT_MAP[q.agent].name : q.agent)) + ': ' + q.content.slice(0, 48) : '';
+      const qText = q ? (q.agent === 'user' ? '나' : agentMeta(q.agent).name) + ': ' + q.content.slice(0, 48) : '';
       return `<div class="msg ${isUser ? 'me' : ''}" data-id="${m.id}">
         <div class="av" style="background:${color}">${esc(initial)}</div>
         <div class="body">
@@ -705,7 +719,7 @@
     replyTo = id;
     const m = state.messages.find(x => x.id === id);
     if (!m) return;
-    const who = m.agent === 'user' ? '나' : (AGENT_MAP[m.agent] ? AGENT_MAP[m.agent].name : m.agent);
+    const who = m.agent === 'user' ? '나' : agentMeta(m.agent).name;
     $('#replyBarWrap').innerHTML = `<div class="replybar"><span>↳ ${esc(who)}: ${esc(m.content.slice(0, 50))}</span><button id="cancelReply">✕</button></div>`;
     $('#cancelReply').onclick = clearReply;
     $('#msgInput').focus();
