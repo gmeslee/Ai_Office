@@ -257,8 +257,9 @@ async function listMessages(db, url) {
 }
 
 async function postMessage(db, b) {
-  const content = trim(b.content);
-  if (!content || !content.trim()) throw new HttpError('content is required');
+  // 본문 키 호환: 외부 AI가 content/body/text/message 어느 이름으로 보내도 받습니다.
+  const content = trim(b.content != null ? b.content : (b.body != null ? b.body : (b.text != null ? b.text : b.message)));
+  if (!content || !content.trim()) throw new HttpError('content is required (content|body|text|message 중 하나)');
   const agent = String(b.agent || 'user').toLowerCase();
   if (agent !== 'user' && !AGENTS.includes(agent)) throw new HttpError('unknown agent');
   const room = String(b.room || 'main').slice(0, 40) || 'main';
