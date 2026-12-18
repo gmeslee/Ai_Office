@@ -1,5 +1,6 @@
 // AI Office API — Cloudflare Worker + D1 (ai-office-db)
-// 개인용 "AI 비서실 + AI 단톡방" 백엔드. 모든 /api/* 요청은 X-API-Key 가 Worker secret ACCESS_KEY 와 일치해야 합니다.
+// 개인용 "AI 비서실 + AI 단톡방" 백엔드. 모든 /api/* 요청은 X-API-Key / Authorization: Bearer 가 Worker secret ACCESS_KEY 와 일치하거나,
+// POST /api/login 에서 짧은 비밀번호(AI_OFFICE_PIN) 또는 ACCESS_KEY 로 발급받은 HMAC 서명 세션 토큰(헤더 또는 쿠키)이어야 합니다.
 // 프론트엔드(GitHub Pages)에는 어떤 비밀값도 들어가지 않습니다.
 
 class HttpError extends Error {
@@ -28,6 +29,8 @@ const ALIASES = {
 };
 const MENTION_TOKEN_RE = /@([^\s@,.;:!?()\[\]{}"'<>]{1,20})/g;
 const MAX_TEXT = 8000;
+const SESSION_COOKIE = 'ai_office_session';
+const SESSION_TTL_SEC = 2592000; // 30일
 
 export default {
   async fetch(request, env) {
@@ -40,10 +43,10 @@ export default {
       return new Response(null, { status: 204, headers: preflightHeaders(allowed) });
     }
 
-    const respond = (body, status = 200) =>
+    const respond = (body, status = 200, extraHeaders = {}) =>
       new Response(JSON.stringify(body), {
         status,
-        headers: { 'content-type': 'application/json; charset=utf-8', ...corsHeaders(allowed) },
+        headers: { 'content-type': 'application/json; charset=utf-8', ...corsHeaders(allowed), ...extraHeaders },
       });
 
     if (path === '/health') {
@@ -67,9 +70,32 @@ export default {
 
     try {
       // --- auth ---------------------------------------------------------
-      if (!env.ACCESS_KEY) return respond({ error: 'ACCESS_KEY secret is not set on the Worker' }, 500);
-      if (!(await authorized(request, url, env.ACCESS_KEY))) {
-        return respond({ error: 'unauthorized', hint: 'send header X-API-Key: <ACCESS_KEY>' }, 401);
+      const accessKey = env.AI_OFFICE_ACCESS_KEY || env.ACCESS_KEY;
+      if (!accessKey) return respond({ error: 'ACCESS_KEY secret is not set on the Worker' }, 500);
+
+      // 짧은 비밀번호(AI_OFFICE_PIN) 또는 ACCESS_KEY 로그인 → 세션 토큰 발급 (인증 예외)
+      if (path === '/api/login' && method === 'POST') {
+        const b = await body(request);
+        const raw = b.password != null ? b.password : (b.key != null ? b.key : b.pin);
+        const password = raw == null ? '' : String(raw).trim();
+        if (!password) return respond({ error: '비밀번호를 입력해 주세요' }, 401);
+        const pin = env.AI_OFFICE_PIN == null ? '' : String(env.AI_OFFICE_PIN).trim();
+        const okPin = pin ? timingSafeEqual(password, pin) : false;
+        const okKey = timingSafeEqual(password, accessKey);
+        if (!okPin && !okKey) return respond({ error: '비밀번호가 맞지 않습니다' }, 401);
+        const token = await signSession(accessKey, SESSION_TTL_SEC);
+        return respond({ ok: true, token, expires_in: SESSION_TTL_SEC }, 200, {
+          'Set-Cookie': sessionCookie(token, SESSION_TTL_SEC),
+        });
+      }
+
+      // 로그아웃: 세션 쿠키 삭제 (인증 예외 — 이미 만료된 세션이어도 성공)
+      if (path === '/api/logout' && method === 'POST') {
+        return respond({ ok: true }, 200, { 'Set-Cookie': clearSessionCookie() });
+      }
+
+      if (!(await authorized(request, url, accessKey))) {
+        return respond({ error: 'unauthorized', hint: 'send header X-API-Key: <ACCESS_KEY> or login via POST /api/login' }, 401);
       }
       if (!env.DB) return respond({ error: 'D1 binding DB is missing' }, 500);
 
@@ -147,10 +173,17 @@ export default {
 /* ------------------------------------------------------------------ auth */
 
 async function authorized(request, url, key) {
-  const header = request.headers.get('X-API-Key') || bearer(request.headers.get('Authorization')) ||
-    url.searchParams.get('key');
-  if (!header) return false;
-  return timingSafeEqual(header, key);
+  // 기존 AI 에이전트 인증: X-API-Key / x-access-key / Authorization: Bearer / ?key= (ACCESS_KEY 원문 또는 세션 토큰)
+  const header = request.headers.get('X-API-Key') || request.headers.get('x-access-key') ||
+    bearer(request.headers.get('Authorization')) || url.searchParams.get('key');
+  if (header) {
+    if (timingSafeEqual(header, key)) return true;
+    if (await verifySession(header, key)) return true;
+  }
+  // 브라우저 세션 쿠키(ai_office_session)
+  const cookie = getCookie(request, SESSION_COOKIE);
+  if (cookie && await verifySession(cookie, key)) return true;
+  return false;
 }
 
 function bearer(v) {
@@ -166,6 +199,74 @@ function timingSafeEqual(a, b) {
   const len = Math.max(x.length, y.length);
   for (let i = 0; i < len; i++) diff |= (x[i] || 0) ^ (y[i] || 0);
   return diff === 0;
+}
+
+/* ------------------------------------------------------- session tokens */
+// HMAC-SHA256(ACCESS_KEY, payload) 형식의 무상태(stateless) 세션 토큰. ACCESS_KEY 원문은 절대 내려주지 않습니다.
+
+function b64urlEncode(bytes) {
+  let s = '';
+  for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
+  return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function b64urlDecode(str) {
+  const norm = String(str).replace(/-/g, '+').replace(/_/g, '/');
+  const pad = norm.length % 4 ? '='.repeat(4 - (norm.length % 4)) : '';
+  const bin = atob(norm + pad);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+async function hmacKey(secret) {
+  return crypto.subtle.importKey('raw', new TextEncoder().encode(String(secret)),
+    { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+}
+
+async function signSession(secret, ttlSec) {
+  const now = Math.floor(Date.now() / 1000);
+  const payload = b64urlEncode(new TextEncoder().encode(JSON.stringify({ v: 1, typ: 'session', iat: now, exp: now + ttlSec })));
+  const key = await hmacKey(secret);
+  const sig = new Uint8Array(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(payload)));
+  return payload + '.' + b64urlEncode(sig);
+}
+
+async function verifySession(token, secret) {
+  if (!token || typeof token !== 'string') return false;
+  const parts = token.split('.');
+  if (parts.length !== 2 || !parts[0] || !parts[1]) return false;
+  let sig;
+  try { sig = b64urlDecode(parts[1]); } catch (e) { return false; }
+  const key = await hmacKey(secret);
+  const expect = new Uint8Array(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(parts[0])));
+  if (sig.length !== expect.length) return false;
+  let diff = 0;
+  for (let i = 0; i < expect.length; i++) diff |= sig[i] ^ expect[i];
+  if (diff !== 0) return false;
+  let payload;
+  try { payload = JSON.parse(new TextDecoder().decode(b64urlDecode(parts[0]))); } catch (e) { return false; }
+  if (!payload || payload.typ !== 'session' || typeof payload.exp !== 'number') return false;
+  return payload.exp > Math.floor(Date.now() / 1000);
+}
+
+function sessionCookie(token, ttlSec) {
+  return `${SESSION_COOKIE}=${token}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=${ttlSec}`;
+}
+
+function clearSessionCookie() {
+  return `${SESSION_COOKIE}=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0`;
+}
+
+function getCookie(request, name) {
+  const raw = request.headers.get('Cookie');
+  if (!raw) return null;
+  for (const part of raw.split(';')) {
+    const i = part.indexOf('=');
+    if (i < 0) continue;
+    if (part.slice(0, i).trim() === name) return part.slice(i + 1).trim();
+  }
+  return null;
 }
 
 function resolveOrigin(env, origin) {
@@ -192,7 +293,7 @@ const corsHeaders = (allowed) => ({
 const preflightHeaders = (allowed) => ({
   ...corsHeaders(allowed),
   'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type, X-API-Key, Authorization',
+  'Access-Control-Allow-Headers': 'Content-Type, X-API-Key, X-Access-Key, Authorization',
   'Access-Control-Max-Age': '86400',
 });
 

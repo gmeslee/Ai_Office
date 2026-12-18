@@ -186,15 +186,15 @@
 <section id="login">
   <div class="login-card">
     <h1>🏢 AI 오피스</h1>
-    <p class="sub">개인 비서실 + AI 단톡방 (AI 9명)<br>Access Key는 이 브라우저에만 저장됩니다.</p>
+    <p class="sub">개인 비서실 + AI 단톡방 (AI 9명)<br>짧은 비밀번호(PIN) 또는 접속 키로 로그인합니다. 세션 토큰은 이 브라우저에만 저장됩니다.</p>
     <div class="field">
       <label for="liUrl">Worker 주소</label>
       <input id="liUrl" type="url" inputmode="url" placeholder="https://ai-office-api.gmeslee.workers.dev" />
     </div>
     <div class="field">
-      <label for="liKey">Access Key (PIN)</label>
-      <input id="liKey" type="password" autocomplete="current-password" placeholder="ACCESS_KEY" />
-      <div class="hint">Worker 시크릿 ACCESS_KEY와 같은 값입니다. 키는 localStorage에만 남습니다.</div>
+      <label for="liKey">비밀번호 (짧은 PIN 또는 접속 키)</label>
+      <input id="liKey" type="password" autocomplete="current-password" placeholder="접속 키 또는 짧은 비밀번호 입력" />
+      <div class="hint">짧은 비밀번호 또는 ACCESS_KEY를 넣으면 30일 세션 토큰이 발급되어 localStorage에만 남습니다.</div>
     </div>
     <button class="btn primary wide" id="liGo">연결</button>
     <div class="err" id="liErr"></div>
@@ -332,9 +332,9 @@
       <input id="stUrl" type="url" inputmode="url" />
     </div>
     <div class="field">
-      <label for="stKey">Access Key (PIN)</label>
-      <input id="stKey" type="password" autocomplete="current-password" />
-      <div class="hint">비워 두면 저장된 키를 그대로 씁니다.</div>
+      <label for="stKey">새 비밀번호 (짧은 PIN 또는 접속 키)</label>
+      <input id="stKey" type="password" autocomplete="current-password" placeholder="바꿀 때만 입력" />
+      <div class="hint">비워 두면 저장된 로그인을 그대로 씁니다. 새로 넣으면 다시 로그인합니다.</div>
     </div>
     <div class="err" id="stErr"></div>
     <div class="addrow" style="margin-top:6px">
@@ -342,9 +342,9 @@
       <button class="btn" id="stClose">닫기</button>
     </div>
     <div class="addrow">
-      <button class="btn sm ghost danger" id="stLogout">이 브라우저에서 키 삭제</button>
+      <button class="btn sm ghost danger" id="stLogout">이 브라우저에서 로그아웃</button>
     </div>
-    <p class="note" style="margin-top:12px">서버가 기억하는 것은 Access Key(Worker 시크릿)뿐이고, 브라우저에는 주소와 키만 남습니다. 이 페이지(GitHub Pages) 소스에는 어떤 비밀값도 없습니다.</p>
+    <p class="note" style="margin-top:12px">서버는 짧은 비밀번호(PIN) 또는 Access Key로 로그인을 받고, 브라우저에는 30일 세션 토큰만 남습니다. 이 페이지 소스에는 어떤 비밀값도 없습니다.</p>
   </div>
 </div>
 
@@ -381,7 +381,7 @@
   const $ = (s, r = document) => r.querySelector(s);
   const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
 
-  const cfg = { url: '', key: '' };
+  const cfg = { url: '', token: '' };
   let state = { messages: [], todos: [], notes: [], schedule: [], subs: [], agendas: [], agents: [], pending_counts: {} };
   let replyTo = null;
   let timer = null;
@@ -429,49 +429,70 @@
   /* ---------------- api ---------------- */
   async function api(path, opts = {}) {
     const url = cfg.url.replace(/\/+$/, '') + path;
+    const headers = Object.assign({}, opts.body ? { 'Content-Type': 'application/json' } : {}, opts.headers || {});
+    if (cfg.token) headers.Authorization = 'Bearer ' + cfg.token;
     const res = await fetch(url, {
       method: opts.method || 'GET',
-      headers: Object.assign({ 'X-API-Key': cfg.key }, opts.body ? { 'Content-Type': 'application/json' } : {}, opts.headers || {}),
+      headers,
+      credentials: 'same-origin',
       body: opts.body ? JSON.stringify(opts.body) : undefined
     });
     let data = null;
     try { data = await res.json(); } catch (e) { data = null; }
-    if (!res.ok) throw new Error((data && (data.error || data.hint)) || ('HTTP ' + res.status));
+    if (!res.ok) throw new Error((data && (data.message || data.error || data.hint)) || ('HTTP ' + res.status));
     return data || {};
+  }
+
+  // POST /api/login → 세션 토큰(또는 예전 Worker면 비밀번호 원문을 그대로 토큰 자리에 사용)
+  async function loginWith(baseUrl, password) {
+    const res = await fetch(baseUrl.replace(/\/+$/, '') + '/api/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      body: JSON.stringify({ password })
+    });
+    let data = null;
+    try { data = await res.json(); } catch (e) { data = null; }
+    if (res.status === 404 || res.status === 405) return password; // 이전 Worker 호환
+    if (!res.ok || !data || !data.token) throw new Error((data && (data.message || data.error || data.hint)) || ('HTTP ' + res.status));
+    return data.token;
   }
 
   /* ---------------- boot ---------------- */
   function loadCfg() {
     cfg.url = localStorage.getItem('aiOffice.url') || DEFAULT_URL;
-    cfg.key = localStorage.getItem('aiOffice.key') || '';
+    cfg.token = localStorage.getItem('aiOffice.token') || localStorage.getItem('aiOffice.key') || '';
     $('#liUrl').value = cfg.url;
     $('#stUrl').value = cfg.url;
   }
-  function saveCfg(url, key) {
-    cfg.url = url.trim().replace(/\/+$/, '');
-    if (key) cfg.key = key;
+  function saveCfg(url, token) {
+    const clean = String(url || '').trim().replace(/\/+$/, '');
+    if (clean) cfg.url = clean;
+    if (token) cfg.token = token;
     localStorage.setItem('aiOffice.url', cfg.url);
-    localStorage.setItem('aiOffice.key', cfg.key);
+    localStorage.setItem('aiOffice.token', cfg.token);
+    localStorage.removeItem('aiOffice.key');
     $('#liUrl').value = cfg.url;
   }
 
   async function connect() {
-    const url = $('#liUrl').value.trim() || DEFAULT_URL;
-    const key = $('#liKey').value.trim() || cfg.key;
+    const url = ($('#liUrl').value.trim() || DEFAULT_URL).replace(/\/+$/, '');
+    const password = $('#liKey').value.trim();
     const err = $('#liErr');
     err.textContent = '';
-    if (!key) { err.textContent = 'Access Key를 입력해 주세요.'; return; }
+    if (!password) { err.textContent = '비밀번호(짧은 PIN 또는 접속 키)를 입력해 주세요.'; return; }
     $('#liGo').innerHTML = '<span class="spin"></span> 확인 중';
+    const old = { url: cfg.url, token: cfg.token };
     try {
-      cfg.url = url.replace(/\/+$/, '');
-      cfg.key = key;
+      cfg.url = url;
+      cfg.token = await loginWith(url, password);
       const data = await api('/api/state');
-      saveCfg(cfg.url, key);
+      saveCfg(cfg.url, cfg.token);
       state = data;
       enterApp();
     } catch (e) {
-      err.textContent = '연결 실패: ' + e.message + ' (주소와 키를 확인해 주세요)';
-      cfg.key = localStorage.getItem('aiOffice.key') || '';
+      cfg.url = old.url; cfg.token = old.token;
+      err.textContent = '로그인 실패: ' + e.message + ' (비밀번호와 주소를 확인해 주세요)';
     } finally {
       $('#liGo').textContent = '연결';
     }
@@ -765,18 +786,19 @@
   }
   async function saveSettings() {
     const url = ($('#stUrl').value.trim() || DEFAULT_URL).replace(/\/+$/, '');
-    const key = $('#stKey').value.trim();
-    const old = { url: cfg.url, key: cfg.key };
+    const password = $('#stKey').value.trim();
+    const old = { url: cfg.url, token: cfg.token };
     cfg.url = url;
-    if (key) cfg.key = key;
     try {
+      if (password) cfg.token = await loginWith(url, password);
       state = await api('/api/state');
-      saveCfg(url, key);
+      saveCfg(url, cfg.token);
       $('#settingsOverlay').classList.add('hidden');
+      $('#stKey').value = '';
       render();
       toast('저장했습니다');
     } catch (e) {
-      cfg.url = old.url; cfg.key = old.key;
+      cfg.url = old.url; cfg.token = old.token;
       $('#stErr').textContent = '연결 실패: ' + e.message;
     }
   }
@@ -802,9 +824,14 @@
     $('#btnSettings').onclick = openSettings;
     $('#stSave').onclick = saveSettings;
     $('#stClose').onclick = () => $('#settingsOverlay').classList.add('hidden');
-    $('#stLogout').onclick = () => {
+    $('#stLogout').onclick = async () => {
+      const base = cfg.url;
+      localStorage.removeItem('aiOffice.token');
       localStorage.removeItem('aiOffice.key');
-      cfg.key = '';
+      cfg.token = '';
+      try {
+        await fetch(base.replace(/\/+$/, '') + '/api/logout', { method: 'POST', credentials: 'same-origin' });
+      } catch (e) { /* 서버가 닿지 않아도 로컬 토큰은 지워진 상태 */ }
       $('#settingsOverlay').classList.add('hidden');
       $('#app').classList.add('hidden');
       $('#login').classList.remove('hidden');
@@ -858,11 +885,11 @@
       catch (e) { toast('복사가 막혔습니다. 직접 선택해 주세요'); }
     };
 
-    if (cfg.key) {
+    if (cfg.token) {
       api('/api/state').then(data => { state = data; enterApp(); }).catch(() => {
         $('#login').classList.remove('hidden');
         $('#liKey').value = '';
-        $('#liErr').textContent = '저장된 키로 연결하지 못했습니다. 키를 다시 넣어 주세요.';
+        $('#liErr').textContent = '저장된 로그인이 만료되었습니다. 비밀번호를 다시 넣어 주세요.';
       });
     }
   }
