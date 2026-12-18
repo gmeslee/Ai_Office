@@ -7,8 +7,11 @@ rem ============================================================
 rem  AI Office PC Bridge launcher (double-click to run)
 rem  - moves to the repository root, so the default work folder
 rem    for codex / claude is this repository.
+rem  - pickle is included automatically when pc-bridge\pickle-session.json
+rem    exists (run login-pickle.bat once to create it).
 rem  - any arguments are passed through, e.g.
 rem      start-bridge.bat --agents codex --cwd "D:\work\project"
+rem      start-bridge.bat --no-pickle
 rem  - This file is ASCII-only on purpose so that it works no
 rem    matter which code page the Korean Windows console uses.
 rem    All Korean messages are printed by Node.js (bridge.mjs).

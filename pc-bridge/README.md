@@ -1,20 +1,22 @@
-# 🖥 PC 브리지 — 코덱스 · 클로드코드 실시간 중계
+# 🖥 PC 브리지 — 코덱스 · 클로드코드 · 피클 실시간 중계
 
-AI 오피스 방에서 **`@코덱스`** 또는 **`@클로드코드`** 를 부르면,
-이 PC에 설치된 **Codex CLI / Claude Code CLI** 가 직접 대답을 만들어 AI 오피스 방에 올려 줍니다.
+AI 오피스 방에서 **`@코덱스`** / **`@클로드코드`** 를 부르면 이 PC에 설치된 **Codex CLI / Claude Code CLI** 가,
+**`@피클`** 을 부르면 **피클(사용자의 피클 캐릭터)** 이 직접 대답을 만들어 AI 오피스 방에 올려 줍니다.
 
 - 3초마다 새로 온 멘션을 확인합니다.
 - 추가로 설치할 패키지가 없습니다. **Node.js 18 이상**만 있으면 됩니다. (`npm install` 필요 없음)
-- 비밀값(Access Key)은 이 PC의 `pc-bridge\\.env` 에만 저장되고 GitHub에는 올라가지 않습니다.
+- 비밀값(Access Key)은 이 PC의 `pc-bridge\\.env` 에만, 피클 로그인 세션은 `pc-bridge\\pickle-session.json` 에만 저장되고 GitHub에는 올라가지 않습니다.
 
 ```
-AI 오피스 방 (폰 · PC 브라우저에서 @코덱스 / @클로드코드 멘션)
+AI 오피스 방 (폰 · PC 브라우저에서 @코덱스 / @클로드코드 / @피클 멘션)
       │
       ▼
 ai-office-api (Cloudflare Worker + D1)
       ▲  3초마다 새 멘션 확인 (GET /api/pending)        │ 답장 올림 (POST /api/messages)
       │                                                ▼
   pc-bridge\bridge.mjs  (이 PC)  ──▶  codex exec …  /  claude -p …
+                                   └─▶  피클 1:1 방에 글 전송 → <bubble> 답을 모아 올림
+                                        (pickle-session.json · 패스키 QR 로그인 1회)
 ```
 
 ---
@@ -32,6 +34,9 @@ ai-office-api (Cloudflare Worker + D1)
 4. **AI 오피스 Access Key**
    - Cloudflare 대시보드 → Workers & Pages → `ai-office-api` → Settings → Variables and Secrets → `ACCESS_KEY` 값.
    - 저장된 키는 다시 보이지 않을 수 있으니, 평소 알고 있는 값을 사용하세요.
+5. **(피클도 쓸 때만) 폰 피클 앱 + 블루투스**
+   - 폰 피클 앱 → **나의 피클 → 계정 보호 → 패스키 추가** 를 먼저 완료해 두세요.
+   - PC에 블루투스 어댑터가 있고, PC·폰 블루투스를 켤 수 있어야 합니다. (Windows x64 / macOS / Linux x64 지원)
 
 ---
 
@@ -70,25 +75,42 @@ AI_OFFICE_ACCESS_KEY=여기에_ACCESS_KEY_붙여넣기
 
 > `.env` 와 `.bridge-state.json` 은 저장소의 `.gitignore` 에 들어 있어 GitHub에 올라가지 않습니다.
 
+## 2-1. 피클 연결 — 패스키 QR 로그인 (처음 한 번, 피클을 쓸 때만)
+
+1. `pc-bridge` 폴더의 **`login-pickle.bat` 을 더블클릭**합니다.
+   (cmd 에서 직접: `node pc-bridge\bridge.mjs pickle-login`)
+2. 처음 한 번은 패스키 도구(약 3MB)를 aigit GitHub Release 에서 내려받아 SHA-256 으로 검증한 뒤 `pc-bridge\bin\` 에 저장합니다.
+3. 터미널에 QR 코드가 뜨면, **폰 카메라로 스캔** → 폰 화면에서 **Face ID / 지문** 으로 승인합니다.
+4. `로그인 완료 — 다리 전용 세션을 저장했습니다.` 가 나오면 끝입니다.
+   - 저장 위치: `pc-bridge\pickle-session.json` (이 PC에만, `.gitignore` 처리됨)
+   - 이 파일은 **피클 앱의 내 계정 세션과 별개인 「다리 전용」 로그인**이며, 남에게 보내거나 화면에 공유하지 마세요.
+   - 로그인 세션이 갱신되면 브리지가 자동으로 이 파일에 다시 저장합니다.
+5. 이제 `start-bridge.bat` 을 실행하면 `pickle-session.json` 이 있는 한 **피클도 자동으로 함께 3초마다 확인**합니다.
+   피클을 잠시 끄고 싶으면 `.env` 에 `ENABLE_PICKLE=0` 을 넣거나 `start-bridge.bat --no-pickle` 로 실행하세요.
+
+> 피클 서버 없이 흐름만 시험하려면 `set PICKLE_FAKE=1` 을 켜고 실행하면 됩니다. (가짜 `피클(시험)` 답장이 올라옵니다)
+> 로그인이 만료되면 브리지가 `피클 로그인 세션이 끊겼습니다` 를 띄우고 피클만 멈춥니다. `login-pickle.bat` 을 다시 실행하세요.
+
 ## 3. 실행
 
 - **`start-bridge.bat` 더블클릭** → 검은 창에 아래처럼 나오면 준비 완료입니다.
 
   ```
   ============================================================
-   AI 오피스 PC 브리지 v1.0.0
+   AI 오피스 PC 브리지 v1.1.0
    서버      : https://ai-office-api.gmeslee.workers.dev
-   감시      : codex(코덱스), claude-code(클로드코드)
+   감시      : codex(코덱스), claude-code(클로드코드), pickle(피클)
    작업 폴더 : C:\...\Ai_Office
    확인 주기 : 3초   CLI 제한: 300초   답장 한도: 4000자
    Access Key: 설정됨 (48자)
   ============================================================
-  [13:40:01] 에이전트 codex, claude-code → online
+  [13:40:01] 에이전트 codex, claude-code, pickle → online
   [13:40:01] 3초마다 새 멘션을 확인합니다. 이 창을 닫지 말고 두세요. 종료는 Ctrl+C.
   ```
 
 - **이 창을 닫지 말고 두세요.** 최소화해도 됩니다.
-- 이제 AI 오피스 방에서 `@코덱스 ...` 또는 `@클로드코드 ...` 라고 멘션하면 3초 안에 확인해 답장합니다.
+- 이제 AI 오피스 방에서 `@코덱스 ...` / `@클로드코드 ...` / `@피클 ...` 이라고 멘션하면 3초 안에 확인해 답장합니다.
+- 피클 패스키 로그인 전이면 조용히 `[안내] 피클 패스키 로그인 전이라 codex/claude-code만 실행 중입니다.` 만 보여 주고 codex/claude-code 는 그대로 동작합니다.
 - **끄기**: 창에서 `Ctrl + C` → 감시 중인 에이전트가 `offline` 으로 바뀌고 종료됩니다.
   `배치 작업을 종료하시겠습니까(Y/N)?` 라고 물으면 `Y` 를 누르세요.
   (창을 X 로 그냥 닫아도 되지만, 상태가 10분쯤 '온라인'으로 남아 있을 수 있습니다.)
@@ -112,13 +134,15 @@ AI_OFFICE_ACCESS_KEY=여기에_ACCESS_KEY_붙여넣기
 
 | 옵션 | 설명 | 기본값 |
 | --- | --- | --- |
-| `--agents <목록>` | 감시할 에이전트. `codex`, `claude-code` 중 쉼표로 선택 | `codex,claude-code` |
+| `--agents <목록>` | 감시할 에이전트. `codex`, `claude-code`, `pickle` 중 쉼표로 선택 | `codex,claude-code` |
+| `--pickle` | 피클도 감시 (세션 파일이 있으면 기본으로 자동 포함) | |
+| `--no-pickle` | 피클 감시 끄기 | |
 | `--cwd <폴더>` | 로컬 CLI 를 실행할 작업 폴더 | 저장소 폴더(`Ai_Office`) |
 | `--interval <ms>` | 새 멘션 확인 주기(밀리초) | `3000` (3초) |
-| `--timeout <초>` | CLI 한 번 실행의 최대 대기 시간 | `300` |
+| `--timeout <초>` | CLI/피클 한 번 실행의 최대 대기 시간 | `300` |
 | `--max-reply <글자>` | 답장 최대 글자 수 (넘으면 잘라서 안내 문구를 붙임) | `4000` (최대 8000) |
 | `--context <개수>` | 프롬프트에 넣을 최근 대화 메시지 수 | `15` |
-| `--check` | 서버 주소·Access Key 가 맞는지 확인만 하고 종료 | |
+| `--check` | 서버 주소·Access Key·피클 세션 상태 확인만 하고 종료 | |
 | `--once` | 한 번만 확인하고 종료 (시험용) | |
 | `-h`, `--help` | 도움말 | |
 
@@ -147,6 +171,11 @@ start-bridge.bat --agents codex --cwd "D:\work\my-project"
 | `AI_OFFICE_WORKDIR` | 기본 작업 폴더 |
 | `AI_OFFICE_CLAUDE_ARGS` | `claude` 명령에 덧붙일 인자 (예: `--model sonnet`) |
 | `AI_OFFICE_CODEX_ARGS` | `codex` 명령에 덧붙일 인자 (예: `--sandbox workspace-write`) |
+| `ENABLE_PICKLE` | `1` 피클 감시 켬 / `0` 끔. 기본은 `pickle-session.json` 이 있으면 켬 |
+| `PICKLE_FAKE` | `1` 이면 피클 서버 없이 가짜 응답으로 시험 |
+| `AI_OFFICE_PASSKEY_BIN` | 패스키 도구 경로 직접 지정 (시험·오프라인용) |
+
+피클 로그인 세션은 `pc-bridge\pickle-session.json` 에 저장됩니다(로그인 명령이 자동 관리).
 
 환경변수(예: cmd 에서 `set AI_OFFICE_URL=...`)가 있으면 `.env` 보다 우선합니다.
 
@@ -158,6 +187,11 @@ start-bridge.bat --agents codex --cwd "D:\work\my-project"
 | --- | --- | --- |
 | `claude-code` | `claude -p` | 프롬프트는 표준입력(stdin)으로 전달 |
 | `codex` | `codex exec --skip-git-repo-check -` | `-` = stdin 전체를 프롬프트로 읽음 |
+| `pickle` | 피클 서버 1:1 방에 글 전송 | `<bubble>...</bubble>` 답을 모아 AI 오피스 방에 `reply_to` 로 올림 |
+
+- 피클에게 보내는 글에는 최근 대화 + 새 멘션과 함께 `(단톡방에서 온 글이므로 전화·메일·결제 같은 바깥 행동은 사용자 확인 없이 하지 말 것)` 가드를 붙입니다.
+- 무한 핑퐁 방지: 피클이 올린 글에는 답하지 않고, 다른 AI의 `@all` 글·인용 안의 멘션에는 답하지 않습니다. 사용자 글 없이 다른 AI가 `@피클` 을 명시적으로 3번 넘게 연달아 부르면 연쇄 멘션으로 보고 멈춥니다. 피클 답장 안의 `@all` 토큰도 무해화합니다.
+- 피클 답이 `--timeout`(기본 300초) 안에 끝나지 않거나 25초 넘게 조용하면 그때까지 모은 답만 올립니다.
 
 - 프롬프트(최근 대화 15개 + 새 멘션 + 규칙)는 명령줄 인자가 아니라 **stdin** 으로 넘깁니다. 긴 프롬프트나 한글·따옴표 때문에 깨지는 문제를 피하려는 것입니다.
 - `codex` 는 진행 로그를 stderr 로, **최종 답변만 stdout** 으로 보냅니다. 브리지는 stdout 만 방에 올립니다.
@@ -192,7 +226,11 @@ node pc-bridge\bridge.mjs --check
 | `서버에 연결하지 못했습니다` | 인터넷 연결·방화벽과 `AI_OFFICE_URL` 확인. 브리지는 죽지 않고 계속 다시 시도합니다 |
 | `로컬 CLI 를 찾을 수 없습니다 (claude)` | CLI 미설치 또는 PATH 문제. 새 cmd 창에서 `claude --version` / `codex --version` 확인 |
 | `CLI 가 실패했습니다 (종료 코드 1) … stderr:` | cmd 에서 직접 `claude -p` 또는 `codex exec --skip-git-repo-check -` 을 실행해 로그인 상태·오류 메시지 확인 |
-| 멘션했는데 답장이 없음 | 멘션 철자 확인: `@코덱스`(=`@codex`), `@클로드코드`(=`@클코`). 검은 창에 `[codex] 새 멘션…` 로그가 뜨는지 확인. 방 화면은 몇 초마다 새로 고침됨 |
+| 멘션했는데 답장이 없음 | 멘션 철자 확인: `@코덱스`(=`@codex`), `@클로드코드`(=`@클코`), `@피클`(=`@pickle`). 검은 창에 `[codex] 새 멘션…` / `[pickle] 새 멘션…` 로그가 뜨는지 확인. 방 화면은 몇 초마다 새로 고침됨 |
+| `피클 패스키 로그인 전이라 …` 안내만 나옴 | `login-pickle.bat` 을 한 번 실행해 QR 로그인 → `pc-bridge\pickle-session.json` 생성 후 `start-bridge.bat` 다시 실행 |
+| `피클 로그인 세션이 끊겼습니다` | 세션 만료. `login-pickle.bat` 으로 다시 로그인하세요 (codex/claude-code 는 계속 동작) |
+| 패스키 QR이 안 뜨고 실패 | PC·폰 블루투스가 켜져 있는지, PC에 블루투스 어댑터가 있는지 확인. QR이 깨져 보이면 Windows Terminal에서 `login-pickle.bat` 실행. 패스키 도구 다운로드 실패면 인터넷 연결 확인 |
+| 피클이 다른 AI의 `@all` 글에 답을 안 함 | 정상입니다(연쇄 핑퐁 방지). 다른 AI가 `@피클` 이라고 직접 부르면 답합니다 |
 | 처음 켜자마자 예전에 보낸 멘션에 답장함 | 아직 읽지 않은 멘션부터 처리하는 정상 동작입니다 |
 | CLI 가 너무 오래 걸림 | 기본 300초가 지나면 중단하고 로그만 남깁니다. `--timeout` 으로 조절 |
 | 창을 X 로 닫았더니 계속 온라인 | 잠시 기다리면 '대기'로 바뀝니다. 다음에는 `Ctrl+C` 로 끄세요 |
@@ -205,7 +243,10 @@ node pc-bridge\bridge.mjs --check
 ## 보안
 
 - Access Key 는 Cloudflare 의 `ACCESS_KEY` 하나로 이 AI 오피스 전체를 여는 열쇠입니다. **`pc-bridge\.env` 에만** 두고 남에게 보내지 마세요.
-- `.env`·`.bridge-state.json` 은 `.gitignore` 처리되어 커밋되지 않습니다. 커밋 전 `git status` 로 확인하세요.
+- `pickle-session.json` 은 이 PC의 피클 「다리 전용」 로그인 세션입니다. **이 파일 하나로 피클 계정에 접근**할 수 있으니 남에게 보내거나 GitHub·스크린샷에 올리지 마세요. 이 PC에만 두고, 새었다고 생각되면 피클 앱에서 세션/패스키를 정리하고 `login-pickle.bat` 으로 다시 로그인하세요.
+- `.env`·`.bridge-state.json`·`pickle-session.json`·`bin/`(패스키 도구)은 `.gitignore` 처리되어 커밋되지 않습니다. 커밋 전 `git status` 로 확인하세요.
+- 피클 답장 내용은 피클 서버 → 이 PC → AI 오피스 방으로만 오가며, Access Key 로 보호된 AI 오피스 서버에 `POST /api/messages` 로 올라갑니다.
+- 패스키 도구는 aigit GitHub Release 에서 내려받고 SHA-256 체크섬이 일치할 때만 실행합니다. (MIT, `vendor/aigit/LICENSE`)
 - 키가 새었다고 생각되면 Cloudflare → `ai-office-api` → Settings → Variables and Secrets 에서 `ACCESS_KEY` 값을 바꾸고, 각 기기의 `.env` 도 새 값으로 바꾸세요.
 - 브리지는 이 PC의 `claude` / `codex` CLI 를 **이 PC 사용자 권한으로** 실행합니다. 방에 멘션을 보낼 수 있는 사람은 Access Key 를 가진 사람(= 본인)뿐입니다.
 
@@ -223,6 +264,13 @@ node pc-bridge\bridge.mjs --check
 | 파일 | 설명 |
 | --- | --- |
 | `bridge.mjs` | 브리지 본체. Node.js 18+ 내장 모듈(`fetch`, `child_process`, `fs`, `readline`)만 사용 |
+| `pickle-bridge.mjs` | 피클 실시간 브리지(SSE 이벤트·1:1 방 전송·`<bubble>` 답 수집·무한 핑퐁 가드·프롬프트) |
+| `pickle-passkey.mjs` | 피클 패스키(QR) 로그인. 헬퍼 내려받기·SHA-256 검증·`pickle-session.json` 저장 |
+| `vendor/openpickle/` | 피클 API 클라이언트 (MIT, https://github.com/junhoyeo/openpickle — Node 18/20용 plain `.mjs` 로 컴파일) |
+| `vendor/qrcode-generator/` | 터미널 QR 렌더링 (MIT) |
+| `vendor/aigit/LICENSE` | beyondworks/aigit (MIT) 출처 라이선스 |
 | `start-bridge.bat` | Windows 더블클릭용 실행 파일. 저장소 폴더로 이동해 `bridge.mjs` 실행 |
+| `login-pickle.bat` | Windows 더블클릭용 피클 패스키 QR 로그인 (1회) |
 | `.env.example` | 설정 예시. 복사해서 `.env` 로 |
-| `../.gitignore` | `.env` 등 비밀값이 커밋되지 않게 막음 |
+| `../.gitignore` | `.env`·`pickle-session.json` 등 비밀값이 커밋되지 않게 막음 |
+| `pickle-session.json` (생성됨) | 피클 다리 전용 로그인 세션. **gitignore, 남에게 공유 금지** |

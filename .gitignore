@@ -8,6 +8,11 @@ pc-bridge/.env.*
 pc-bridge/.bridge-state.json
 pc-bridge/*.log
 
+# --- 피클 패스키 세션·패스키 도구 (절대 커밋하지 않음) -----------------------
+pc-bridge/pickle-session.json
+pc-bridge/pickle-session.json.tmp*
+pc-bridge/bin/
+
 # --- OS / 편집기 / 패키지 ----------------------------------------------------
 node_modules/
 __pycache__/

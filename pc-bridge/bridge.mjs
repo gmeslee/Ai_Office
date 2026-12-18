@@ -1,10 +1,13 @@
 #!/usr/bin/env node
 // ============================================================================
-// AI 오피스 PC 브리지 (pc-bridge) — 코덱스(codex) · 클로드코드(claude-code) 실시간 중계
+// AI 오피스 PC 브리지 (pc-bridge) — 코덱스 · 클로드코드 · 피클 실시간 중계
 // ----------------------------------------------------------------------------
 // · Node.js 18 이상의 내장 모듈만 사용합니다. (npm install 불필요)
 // · 3초마다 AI 오피스 서버에 새 멘션이 왔는지 확인하고, 있으면 이 PC의
 //   로컬 CLI(claude / codex)를 비대화형으로 실행해 답장을 방에 올립니다.
+// · 피클은 패스키(QR) 로그인 세션(pickle-session.json)이 있으면 함께 3초마다
+//   확인해, 피클 1:1 방에 글을 보내고 <bubble> 답을 방(reply_to)에 올립니다.
+// · 피클 로그인(1회):  node pc-bridge/bridge.mjs pickle-login
 // · 도움말:  node pc-bridge/bridge.mjs --help
 // ============================================================================
 
@@ -14,12 +17,21 @@ import path from 'node:path';
 import readline from 'node:readline';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
+import {
+  PickleBridge,
+  filterPicklePending,
+  buildPicklePrompt,
+  sanitizePickleReply,
+  PICKLE_AGENT,
+} from './pickle-bridge.mjs';
+import { hasSession as hasPickleSession } from './pickle-passkey.mjs';
 
-const VERSION = '1.0.0';
+const VERSION = '1.1.0';
 const IS_WIN = process.platform === 'win32';
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const ENV_PATH = path.join(SCRIPT_DIR, '.env');
 const STATE_PATH = path.join(SCRIPT_DIR, '.bridge-state.json');
+const PICKLE_SESSION_PATH = path.join(SCRIPT_DIR, 'pickle-session.json');
 
 const DEFAULT_URL = 'https://ai-office-api.gmeslee.workers.dev';
 const DEFAULT_AGENTS = 'codex,claude-code';
@@ -61,6 +73,8 @@ const AGENT_ALIASES = {
   claude_code: 'claude-code',
   클로드코드: 'claude-code',
   클코: 'claude-code',
+  pickle: 'pickle',
+  피클: 'pickle',
 };
 
 // 프롬프트·로그에 쓰는 표시 이름 (이 브리지가 실행하지 않는 멤버도 포함)
@@ -82,6 +96,8 @@ let stopping = false;
 let shuttingDown = false;
 let runningChild = null;
 let activeAgent = null;
+let pickleBusy = false;
+const pickleGuard = { agentChain: 0 };
 const state = { processed: {} };
 
 /* ---------------------------------------------------------------- 유틸리티 */
@@ -127,15 +143,18 @@ function usage() {
 
 사용법:
   node pc-bridge/bridge.mjs [옵션]
-  (Windows 에서는 pc-bridge\\start-bridge.bat 을 더블클릭)
+  node pc-bridge/bridge.mjs pickle-login     피클 패스키(QR) 로그인 1회
+  (Windows 에서는 pc-bridge\\start-bridge.bat / login-pickle.bat 을 더블클릭)
 
 옵션:
   --agents <목록>      감시할 에이전트 (쉼표로 구분). 기본: ${DEFAULT_AGENTS}
-                       사용 가능: codex(코덱스), claude-code(클로드코드)
+                       사용 가능: codex(코덱스), claude-code(클로드코드), pickle(피클)
+  --pickle             피클도 감시 (pickle-session.json 이 있으면 기본으로 자동 포함)
+  --no-pickle          피클 감시 끄기
   --cwd <폴더>         로컬 CLI 를 실행할 작업 폴더. 기본: 현재 폴더
   --url <주소>         AI 오피스 서버 주소. 기본: ${DEFAULT_URL}
   --interval <ms>      새 멘션 확인 주기(밀리초). 기본: ${DEFAULT_INTERVAL_MS} (최소 ${MIN_INTERVAL_MS})
-  --timeout <초>       CLI 한 번 실행의 최대 대기 시간(초). 기본: ${DEFAULT_TIMEOUT_SEC}
+  --timeout <초>       CLI/피클 한 번 실행의 최대 대기 시간(초). 기본: ${DEFAULT_TIMEOUT_SEC}
   --max-reply <글자>   답장 최대 글자 수(넘으면 잘라서 안내 문구를 붙임). 기본: ${DEFAULT_MAX_REPLY} (최대 ${WORKER_MAX_TEXT})
   --context <개수>     프롬프트에 넣을 최근 대화 메시지 수. 기본: ${DEFAULT_CONTEXT_LIMIT}
   --once               한 번만 확인하고 종료 (시험용)
@@ -150,10 +169,14 @@ function usage() {
   AI_OFFICE_WORKDIR       기본 작업 폴더
   AI_OFFICE_CLAUDE_ARGS   claude 명령에 덧붙일 인자 (예: --model sonnet)
   AI_OFFICE_CODEX_ARGS    codex 명령에 덧붙일 인자 (예: --sandbox workspace-write)
+  ENABLE_PICKLE           1 이면 피클 감시 켬, 0 이면 끔 (기본: pickle-session.json 이 있으면 켬)
+  PICKLE_FAKE             1 이면 피클 서버 없이 시험용 가짜 응답
+  AI_OFFICE_PASSKEY_BIN   패스키 도구 경로 직접 지정 (시험용)
 
 이 PC 에서 실행되는 명령 (프롬프트는 stdin 으로 전달):
   claude-code → claude -p
   codex       → codex exec --skip-git-repo-check -
+  pickle      → 피클 서버 1:1 방에 글 전송 → <bubble> 답을 모아 방에 올림
 
 종료: Ctrl+C  (감시 중인 에이전트를 offline 으로 바꾸고 종료합니다)
 `;
@@ -177,6 +200,8 @@ function parseArgs(argv) {
     version: false,
     once: false,
     check: false,
+    pickle: false,
+    noPickle: false,
     agents: null,
     cwd: null,
     url: null,
@@ -215,6 +240,12 @@ function parseArgs(argv) {
         break;
       case '--check':
         opts.check = true;
+        break;
+      case '--pickle':
+        opts.pickle = true;
+        break;
+      case '--no-pickle':
+        opts.noPickle = true;
         break;
       case '--agents':
         opts.agents = takeValue();
@@ -312,14 +343,14 @@ function looksLikePlaceholderKey(key) {
   );
 }
 
-function normalizeAgents(raw) {
+function parseAgentsList(raw) {
   const out = [];
   for (const part of String(raw).split(',')) {
     const trimmed = part.trim();
     if (!trimmed) continue;
     const id = AGENT_ALIASES[trimmed.toLowerCase()] || AGENT_ALIASES[trimmed];
-    if (!id || !CLI_SPECS[id]) {
-      fail(`감시할 수 없는 에이전트: "${trimmed}" — 사용 가능: ${Object.keys(CLI_SPECS).join(', ')}`);
+    if (!id || (id !== PICKLE_AGENT && !CLI_SPECS[id])) {
+      fail(`감시할 수 없는 에이전트: "${trimmed}" — 사용 가능: ${Object.keys(CLI_SPECS).join(', ')}, pickle`);
     }
     if (!out.includes(id)) out.push(id);
   }
@@ -340,7 +371,28 @@ function buildConfig(opts) {
   if (!/^https?:\/\/\S+$/i.test(url)) fail(`AI_OFFICE_URL 이 올바른 http(s) 주소가 아닙니다: ${url}`);
 
   const key = String(getVar('AI_OFFICE_ACCESS_KEY', 'AI_OFFICE_KEY')).trim();
-  const agents = normalizeAgents(opts.agents || getVar('AI_OFFICE_AGENTS') || DEFAULT_AGENTS);
+  const parsedAgents = parseAgentsList(opts.agents || getVar('AI_OFFICE_AGENTS') || DEFAULT_AGENTS);
+  const agents = parsedAgents.filter((a) => CLI_SPECS[a]);
+  const explicitPickle = parsedAgents.includes(PICKLE_AGENT);
+
+  // 피클 자동 켜기: pickle-session.json 이 있고 ENABLE_PICKLE 이 꺼져 있지 않으면 함께 감시
+  const envEnable = String(getVar('ENABLE_PICKLE')).trim().toLowerCase();
+  const envOn = ['1', 'true', 'on', 'yes', 'y'].includes(envEnable);
+  const envOff = ['0', 'false', 'off', 'no', 'n', 'disabled'].includes(envEnable);
+  const pickleSessionReady = process.env.PICKLE_FAKE === '1' || hasPickleSession(SCRIPT_DIR);
+  const pickleWanted = !opts.noPickle && !envOff && (opts.pickle || explicitPickle || envOn || pickleSessionReady);
+  const pickle = pickleWanted && pickleSessionReady;
+  const pickleNotice =
+    !pickle && !opts.noPickle && !envOff
+      ? '피클 패스키 로그인 전이라 codex/claude-code만 실행 중입니다. (피클 연결: pc-bridge\\login-pickle.bat 1회 실행)'
+      : '';
+
+  if (!agents.length && !pickle) {
+    if (opts.pickle || explicitPickle) {
+      fail('피클을 감시하려면 먼저 pc-bridge\\login-pickle.bat 으로 패스키 로그인을 해 주세요.');
+    }
+    fail('감시할 에이전트가 없습니다. 예: --agents codex,claude-code');
+  }
 
   const workdir = path.resolve(opts.cwd || getVar('AI_OFFICE_WORKDIR') || process.cwd());
   let st;
@@ -355,6 +407,8 @@ function buildConfig(opts) {
     url,
     key,
     agents,
+    pickle,
+    pickleNotice,
     workdir,
     intervalMs: opts.intervalMs ?? DEFAULT_INTERVAL_MS,
     timeoutSec: opts.timeoutSec ?? DEFAULT_TIMEOUT_SEC,
@@ -869,14 +923,100 @@ async function handleAgent(agentId, cfg, api) {
   }
 }
 
+/* -------------------------------------------------------- 피클 처리 */
+
+async function handlePickle(cfg, api, pb, { background = true } = {}) {
+  if (!pb || pb.broken || pb.closed || pickleBusy) return;
+  const data = await api.call(`/api/pending?agent=${PICKLE_AGENT}&mark=1`);
+  const raw = Array.isArray(data && data.pending) ? data.pending : [];
+  if (!raw.length) return;
+
+  const fresh = raw.filter((m) => m && m.id != null && !seenHas(PICKLE_AGENT, m.id));
+  if (!fresh.length) return;
+  fresh.sort((a, b) => Number(a.id) - Number(b.id));
+
+  // 처리 여부와 상관없이 받은 메시지는 처리한 것으로 기록 (안전장치로 건너뛴 글을 다시 받지 않게)
+  for (const m of fresh) markProcessed(PICKLE_AGENT, m.id);
+
+  const { accepted, state: nextGuard } = filterPicklePending(fresh, pickleGuard, { log });
+  Object.assign(pickleGuard, nextGuard);
+  if (!accepted.length) return;
+
+  const last = accepted[accepted.length - 1];
+  const lastUser = [...accepted].reverse().find((m) => String(m.agent || 'user').toLowerCase() === 'user');
+  const replyTarget = lastUser || last;
+  const ids = accepted.map((m) => `#${m.id}`).join(', ');
+  log(`[pickle] 새 멘션 ${accepted.length}건 (${ids}): ${clip(oneLine(last.content), 80)}`);
+
+  const run = async () => {
+    pickleBusy = true;
+    await apiPostStatus(api, PICKLE_AGENT, 'working', `#${replyTarget.id} 처리 중`);
+    try {
+      const contextMessages = await fetchContext(api, cfg.contextLimit);
+      const prompt = buildPicklePrompt({ pending: accepted, context: contextMessages });
+      const turn = await pb.ask(prompt);
+      if (turn.notes && turn.notes.length) log(`[pickle] 참고: ${turn.notes.join(' ')}`);
+      if (pb.broken) {
+        errLog('[pickle] 피클 로그인이 끊겨 있습니다. pc-bridge\\login-pickle.bat 을 다시 실행하세요.');
+        await apiPostStatus(api, PICKLE_AGENT, 'offline', '피클 재로그인 필요');
+        return;
+      }
+      const answer = sanitizePickleReply(turn.texts.join('\n\n'));
+      if (!answer) {
+        log('[pickle] 피클이 빈 답을 보냈습니다 — 방에 올리지 않았습니다.');
+        return;
+      }
+      const content = clipReply(answer, cfg.maxReply);
+      const posted = await api.call('/api/messages', {
+        method: 'POST',
+        body: { agent: PICKLE_AGENT, content, reply_to: Number(replyTarget.id) },
+      });
+      const newId = posted && posted.message ? posted.message.id : '?';
+      log(`[pickle] 답장을 올렸습니다 (#${replyTarget.id} → #${newId}, ${content.length}자)`);
+    } finally {
+      pickleBusy = false;
+      if (!pb.broken) await apiPostStatus(api, PICKLE_AGENT, 'online', 'PC 브리지 대기 중');
+    }
+  };
+
+  if (background) {
+    run().catch((err) => {
+      const sig = describeError(err);
+      errLog(`[pickle] 처리 오류: ${sig}`);
+      const hint = errorHint(err);
+      if (hint) errLog(`  → ${hint}`);
+    });
+  } else {
+    await run();
+  }
+}
+
+async function runPickleLogin() {
+  const { cliPasskeyLogin } = await import('./pickle-passkey.mjs');
+  try {
+    await cliPasskeyLogin({ home: SCRIPT_DIR, dir: SCRIPT_DIR, log: (s) => console.log(s) });
+    console.log('');
+    console.log('다음 단계: pc-bridge\\start-bridge.bat 을 실행하면 피클도 함께 3초마다 확인합니다.');
+    process.exit(0);
+  } catch (err) {
+    console.error('');
+    console.error(`로그인 실패: ${err && err.message ? err.message : err}`);
+    if (err && err.code === 'helper_unavailable') {
+      console.error('  → 인터넷 연결을 확인하세요. (패스키 도구를 aigit GitHub Release 에서 내려받습니다)');
+    }
+    console.error('  → 다시 시도: pc-bridge\\login-pickle.bat');
+    process.exit(1);
+  }
+}
+
 /* ------------------------------------------------------------- 종료 처리 */
 
-async function goOffline(api, cfg) {
+async function goOffline(api, cfg, agents) {
   let timer;
   try {
     await Promise.race([
       Promise.allSettled(
-        cfg.agents.map((agentId) =>
+        agents.map((agentId) =>
           api.call('/api/agents/status', {
             method: 'POST',
             body: { agent: agentId, status: 'offline', note: 'PC 브리지 종료' },
@@ -895,14 +1035,15 @@ async function goOffline(api, cfg) {
   }
 }
 
-function makeShutdown(api, cfg) {
+function makeShutdown(api, cfg, statusAgents, pickleBridge) {
   return async function shutdown(signal) {
     if (shuttingDown) return;
     shuttingDown = true;
     stopping = true;
     log(`종료합니다 (${signal}) — 상태를 offline 으로 바꿉니다…`);
     if (runningChild) killTree(runningChild);
-    await goOffline(api, cfg);
+    if (pickleBridge) pickleBridge.close();
+    await goOffline(api, cfg, statusAgents());
     process.exit(0);
   };
 }
@@ -910,7 +1051,12 @@ function makeShutdown(api, cfg) {
 /* ------------------------------------------------------------------ main */
 
 async function main() {
-  const opts = parseArgs(process.argv.slice(2));
+  const argv = process.argv.slice(2);
+  if (argv[0] === 'pickle-login' || argv[0] === 'login-pickle') {
+    await runPickleLogin();
+    return;
+  }
+  const opts = parseArgs(argv);
   if (opts.help) printHelpAndExit();
   if (opts.version) {
     console.log(VERSION);
@@ -928,17 +1074,59 @@ async function main() {
 
   const api = createApi(cfg.url, cfg.key);
 
+  let pickleBridge = null;
+  let pickleReady = false;
+  let pickleNextInitAt = 0;
+  const statusAgents = () => [...cfg.agents, ...(cfg.pickle && pickleReady ? [PICKLE_AGENT] : [])];
+  const plannedAgents = () => [...cfg.agents, ...(cfg.pickle ? [PICKLE_AGENT] : [])];
+
+  if (cfg.pickle) {
+    pickleBridge = new PickleBridge({
+      home: SCRIPT_DIR,
+      sessionPath: PICKLE_SESSION_PATH,
+      log,
+      errLog,
+      replyTimeoutMs: cfg.timeoutSec * 1000,
+      fake: process.env.PICKLE_FAKE === '1',
+    });
+  }
+
+  async function ensurePickleReady() {
+    if (!cfg.pickle || !pickleBridge || pickleReady || pickleBridge.broken) return pickleReady;
+    if (Date.now() < pickleNextInitAt) return false;
+    try {
+      await pickleBridge.init();
+      pickleReady = true;
+      log('[pickle] 피클 브리지 준비 완료 — 피클 1:1 방과 이벤트 줄기를 연결했습니다.');
+      await apiPostStatus(api, PICKLE_AGENT, 'online', 'PC 브리지 연결됨');
+    } catch (err) {
+      if (err && (err.code === 'no_session' || err.code === 'auth_dead' || err.code === 'no_room')) {
+        errLog(`[pickle] ${err.message}`);
+        cfg.pickle = false;
+      } else {
+        errLog(`[pickle] 연결 대기 중: ${err && err.message ? err.message : err} (잠시 뒤 다시 시도)`);
+        pickleNextInitAt = Date.now() + 15000;
+      }
+    }
+    return pickleReady;
+  }
+
   console.log('');
   console.log('============================================================');
   console.log(` AI 오피스 PC 브리지 v${VERSION}`);
   console.log(` 서버      : ${cfg.url}`);
-  console.log(` 감시      : ${cfg.agents.map((a) => `${a}(${CLI_SPECS[a].display})`).join(', ')}`);
+  const watchLabels = [
+    ...cfg.agents.map((a) => `${a}(${CLI_SPECS[a].display})`),
+    ...(cfg.pickle ? [`${PICKLE_AGENT}(피클)`] : []),
+  ];
+  console.log(` 감시      : ${watchLabels.join(', ')}`);
   console.log(` 작업 폴더 : ${cfg.workdir}`);
   console.log(
     ` 확인 주기 : ${cfg.intervalMs / 1000}초   CLI 제한: ${cfg.timeoutSec}초   답장 한도: ${cfg.maxReply}자`
   );
   console.log(` Access Key: 설정됨 (${cfg.key.length}자)`);
   console.log('============================================================');
+  if (cfg.pickleNotice) console.log(`[안내] ${cfg.pickleNotice}`);
 
   if (opts.check) {
     try {
@@ -946,9 +1134,18 @@ async function main() {
       console.log('연결 성공 — 서버 주소와 Access Key 가 모두 정상입니다.');
       const serverAgents = Array.isArray(data && data.agents) ? data.agents : [];
       console.log(`서버가 아는 에이전트: ${serverAgents.join(', ') || '(없음)'}`);
-      const unknown = cfg.agents.filter((a) => !serverAgents.includes(a));
+      const unknown = plannedAgents().filter((a) => !serverAgents.includes(a));
       if (unknown.length) console.log(`주의: 서버가 모르는 감시 대상이 있습니다: ${unknown.join(', ')}`);
-      console.log(`감시 예정: ${cfg.agents.join(', ')}`);
+      if (cfg.pickle) {
+        console.log(
+          `피클      : 감시 켬 (${process.env.PICKLE_FAKE === '1' ? 'PICKLE_FAKE=1 시험 모드' : '패스키 로그인 세션 있음'})`
+        );
+      } else if (cfg.pickleNotice) {
+        console.log(`피클      : 꺼짐 — ${cfg.pickleNotice}`);
+      } else {
+        console.log('피클      : 꺼짐 (ENABLE_PICKLE=0 또는 --no-pickle)');
+      }
+      console.log(`감시 예정: ${plannedAgents().join(', ')}`);
       return;
     } catch (err) {
       console.error(`연결 실패: ${describeError(err)}`);
@@ -958,21 +1155,25 @@ async function main() {
     }
   }
 
-  process.on('SIGINT', makeShutdown(api, cfg));
-  process.on('SIGTERM', makeShutdown(api, cfg));
-  if (IS_WIN) process.on('SIGBREAK', makeShutdown(api, cfg));
+  const shutdown = makeShutdown(api, cfg, statusAgents, pickleBridge);
+  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', shutdown);
+  if (IS_WIN) process.on('SIGBREAK', shutdown);
   process.on('unhandledRejection', (err) => {
     errLog(`처리되지 않은 오류: ${err && err.stack ? err.stack : err}`);
   });
 
+  // 피클은 세션을 읽고 1:1 방을 찾을 수 있으면 함께 online
+  if (cfg.pickle && pickleBridge) await ensurePickleReady();
+
   // 시작: online
   const onlineNote = 'PC 브리지 연결됨';
   const onlineResults = [];
-  for (const agentId of cfg.agents) {
+  for (const agentId of statusAgents()) {
     onlineResults.push(await apiPostStatus(api, agentId, 'online', onlineNote));
   }
   if (onlineResults.some(Boolean)) {
-    log(`에이전트 ${cfg.agents.join(', ')} → online`);
+    log(`에이전트 ${statusAgents().join(', ')} → online`);
   }
 
   if (opts.once) {
@@ -985,15 +1186,25 @@ async function main() {
         if (hint) errLog(`  → ${hint}`);
       }
     }
-    await goOffline(api, cfg);
+    if (cfg.pickle && pickleBridge && pickleReady && !pickleBridge.broken) {
+      try {
+        await handlePickle(cfg, api, pickleBridge, { background: false });
+      } catch (err) {
+        errLog(`[pickle] 오류: ${describeError(err)}`);
+        const hint = errorHint(err);
+        if (hint) errLog(`  → ${hint}`);
+      }
+    }
+    await goOffline(api, cfg, statusAgents());
     return;
   }
 
   // 오래 작업하는 동안에도 나머지 에이전트가 '대기'로 보이지 않게 가끔 상태를 갱신
   const idleBeat = setInterval(() => {
     if (stopping) return;
-    for (const agentId of cfg.agents) {
+    for (const agentId of statusAgents()) {
       if (agentId === activeAgent) continue;
+      if (agentId === PICKLE_AGENT && (pickleBusy || pickleBridge?.broken)) continue;
       apiPostStatus(api, agentId, 'online', 'PC 브리지 대기 중');
     }
   }, HEARTBEAT_MS);
@@ -1009,6 +1220,28 @@ async function main() {
       if (stopping) break;
       try {
         await handleAgent(agentId, cfg, api);
+        if (failCount) {
+          log('서버 연결이 정상으로 돌아왔습니다.');
+          failCount = 0;
+          lastSig = '';
+        }
+      } catch (err) {
+        failCount += 1;
+        const sig = describeError(err);
+        if (sig !== lastSig || failCount === 1 || failCount % 20 === 0) {
+          errLog(`오류${failCount > 1 ? ` (연속 ${failCount}회)` : ''}: ${sig}`);
+          if (sig !== lastSig) {
+            const hint = errorHint(err);
+            if (hint) errLog(`  → ${hint}`);
+          }
+        }
+        lastSig = sig;
+      }
+    }
+    if (!stopping && cfg.pickle && pickleBridge && !pickleBridge.broken) {
+      try {
+        const ready = await ensurePickleReady();
+        if (ready) await handlePickle(cfg, api, pickleBridge, { background: true });
         if (failCount) {
           log('서버 연결이 정상으로 돌아왔습니다.');
           failCount = 0;

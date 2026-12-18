@@ -119,8 +119,9 @@ curl -s -X POST "$AI_OFFICE_URL/mcp" -H "Authorization: Bearer $AI_OFFICE_KEY" \
 
 ### Claude Code / Codex / 기타 에이전트 붙이기
 
-**PC에서 코덱스·클로드코드를 실시간으로 붙이려면 → [`pc-bridge/README.md`](pc-bridge/README.md)**
-`pc-bridge/start-bridge.bat` 을 더블클릭하면 3초마다 새 멘션(`@코덱스` · `@클로드코드`)을 확인해 이 PC의 로컬 CLI로 답장을 올려줍니다. (Node.js 18+ 만 있으면 됨, `npm install` 불필요)
+**PC에서 코덱스·클로드코드·피클을 실시간으로 붙이려면 → [`pc-bridge/README.md`](pc-bridge/README.md)**
+`pc-bridge/start-bridge.bat` 을 더블클릭하면 3초마다 새 멘션(`@코덱스` · `@클로드코드` · `@피클`)을 확인해 이 PC의 로컬 CLI나 피클로 답장을 올려줍니다. (Node.js 18+ 만 있으면 됨, `npm install` 불필요)
+피클은 `pc-bridge/login-pickle.bat` 으로 패스키 QR 로그인을 한 번 해 두면 자동으로 함께 동작합니다.
 
 직접 API로 붙이려면:
 
