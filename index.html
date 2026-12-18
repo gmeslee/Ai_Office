@@ -16,7 +16,7 @@
     --r:14px;
   }
   *{box-sizing:border-box; -webkit-tap-highlight-color:transparent}
-  html,body{margin:0; padding:0; height:100%}
+  html,body{margin:0; padding:0; height:100%; overflow-anchor:none}
   body{
     background:radial-gradient(1200px 600px at 20% -10%, #16233a 0%, var(--bg) 55%) fixed;
     color:var(--text);
@@ -89,7 +89,7 @@
   .agenda .bd{margin-top:9px; font-size:13.5px; color:#c9d6e6; white-space:pre-wrap; border-top:1px dashed var(--line); padding-top:9px}
   .agenda .bd.collapsed{display:none}
 
-  #chatList{display:flex; flex-direction:column; gap:12px; padding:2px 0 4px; min-height:120px}
+  #chatList{display:flex; flex-direction:column; gap:12px; padding:2px 0 4px; min-height:120px; overflow-anchor:none}
   .msg{display:flex; gap:9px; align-items:flex-start}
   .msg .av{flex:0 0 30px; width:30px; height:30px; border-radius:50%; display:grid; place-items:center; font-size:12.5px; font-weight:800; color:#0b0f14; margin-top:2px}
   .msg .body{max-width:calc(100% - 46px); min-width:0}
@@ -502,6 +502,10 @@
     $('#login').classList.add('hidden');
     $('#app').classList.remove('hidden');
     $('#stUrl').value = cfg.url;
+    // 로그인/재진입 때는 채팅을 다시 그리고(초기 렌더) 최신 메시지가 보이도록 맨 아래로 이동합니다.
+    _lastChatKey = '';
+    _lastMsgId = 0;
+    _lastMsgLen = 0;
     render();
     startPolling();
   }
@@ -533,6 +537,27 @@
   let _lastAgendaKey = '';
   let _lastChatKey = '';
   let _lastDeskKey = '';
+  let _lastMsgId = 0;
+  let _lastMsgLen = 0;
+
+  /* ---------------- chat scroll ----------------
+     채팅 카드 맨 아래에는 입력창(.composer, sticky)과 페이지 하단 여백(#app padding-bottom 96px)이
+     #chatList 뒤에 더 있습니다. 예전처럼 list.scrollIntoView({block:'end'})를 쓰면 #chatList 끝이
+     '뷰포트' 끝에 맞춰져 실제 문서 바닥보다 ~190px 위에서 멈추고(입력창이 마지막 메시지를 덮음),
+     그 뒤로는 바닥 판정(120px)에도 걸리지 않아 새 답장이 와도 아래로 따라가지 않았습니다.
+     그래서 '문서의 실제 바닥' 기준으로 스크롤하고, 바닥 근처/입력 중일 때만 새 메시지를 따라갑니다. */
+  function isChatNearBottom(threshold = 140) {
+    const doc = document.documentElement;
+    return (doc.scrollHeight - window.scrollY - window.innerHeight) <= threshold;
+  }
+  function scrollChatToBottom(smooth) {
+    const doc = document.documentElement;
+    const top = Math.max(0, doc.scrollHeight - window.innerHeight);
+    if (smooth) {
+      try { window.scrollTo({ top, behavior: 'smooth' }); return; } catch (e) { /* fallback */ }
+    }
+    window.scrollTo(0, top);
+  }
 
   function render() {
     renderAgents();
@@ -600,16 +625,29 @@
   function renderChat() {
     const list = $('#chatList');
     const msgs = state.messages;
-    const key = JSON.stringify(msgs.map(m => [m.id, m.content, m.reply_to]));
+    const key = JSON.stringify(msgs.map(m => [m.id, m.agent, m.content, m.reply_to]));
     if (key === _lastChatKey) return;
     const isInitial = _lastChatKey === '';
     _lastChatKey = key;
+
+    // 새 메시지 도착 판정: 마지막 메시지 id 증가 또는 개수 증가
+    const prevLastId = _lastMsgId;
+    const prevLen = _lastMsgLen;
+    const lastId = msgs.length ? (Number(msgs[msgs.length - 1].id) || 0) : 0;
+    const hasNew = !isInitial && (lastId > prevLastId || msgs.length > prevLen);
+    _lastMsgId = lastId;
+    _lastMsgLen = msgs.length;
+
     $('#chatCnt').textContent = msgs.length ? msgs.length + '개' : '';
     if (!msgs.length) { list.innerHTML = '<div class="empty">아직 메시지가 없습니다. 아래에 적고 @ 로 불러 보세요.</div>'; return; }
+
     const byId = Object.fromEntries(msgs.map(m => [m.id, m]));
     const prevY = window.scrollY;
-    const doc = document.documentElement;
-    const nearBottom = (doc.scrollHeight - window.scrollY - window.innerHeight) < 120;
+    const chatActive = !$('#tab-chat').classList.contains('hidden');
+    const input = $('#msgInput');
+    const composing = document.activeElement === input || !!(input && input.value.trim());
+    const nearBottom = isChatNearBottom();
+
     list.innerHTML = msgs.map(m => {
       const isUser = m.agent === 'user';
       const a = isUser ? null : agentMeta(m.agent);
@@ -629,10 +667,17 @@
       </div>`;
     }).join('');
     $$('[data-reply]', list).forEach(b => b.onclick = () => setReply(Number(b.dataset.reply)));
-    const chatActive = $('#panel-chat')?.classList.contains('active') ?? true;
-    if (!isInitial && chatActive && nearBottom) {
-      list.scrollIntoView({ block: 'end' });
-    } else if (!isInitial) {
+
+    // 다른 탭(비서실·브릿지)에 있으면 채팅 스크롤은 건드리지 않습니다.
+    if (!chatActive) return;
+    if (isInitial) {
+      // 첫 진입: 최신 대화가 바로 보이도록 즉시 맨 아래로
+      scrollChatToBottom(false);
+    } else if (hasNew && (nearBottom || composing)) {
+      // 새 메시지 도착 + (바닥 근처에 있었거나 입력 중): 새 메시지가 보이도록 맨 아래로 따라감
+      scrollChatToBottom(true);
+    } else if (window.scrollY !== prevY) {
+      // 새 메시지가 없거나(수정·삭제 등) 위쪽을 읽고 있었으면 읽던 위치 유지 — 맨 위로 튀지 않음
       window.scrollTo(0, prevY);
     }
   }
@@ -757,8 +802,7 @@
       el.value = '';
       clearReply();
       await refresh(true);
-      const list = $('#chatList');
-      list.scrollIntoView({ block: 'end' });
+      scrollChatToBottom(true);
     } catch (e) {
       toast('전송 실패: ' + e.message);
     } finally {
@@ -808,6 +852,8 @@
     $$('nav.tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === name));
     ['chat', 'desk', 'bridge'].forEach(t => $('#tab-' + t).classList.toggle('hidden', t !== name));
     if (name === 'bridge') renderBridge();
+    // 단톡방 탭으로 돌아오면 최신 대화가 보이도록 맨 아래로
+    if (name === 'chat') requestAnimationFrame(() => scrollChatToBottom(false));
   }
 
   /* ---------------- wire up ---------------- */

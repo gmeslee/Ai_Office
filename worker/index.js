@@ -94,10 +94,24 @@ export default {
         return respond({ ok: true }, 200, { 'Set-Cookie': clearSessionCookie() });
       }
 
+      // MCP(Streamable HTTP): 이 서버는 POST(JSON-RPC 2.0)만 지원합니다. GET SSE 스트림은 제공하지 않습니다.
+      if (path === '/mcp' && method !== 'POST') {
+        return respond(
+          { ok: false, error: 'method not allowed', hint: 'POST JSON-RPC 2.0 to /mcp (MCP Streamable HTTP). This stateless server does not offer a GET SSE stream.' },
+          405,
+          { Allow: 'POST, OPTIONS' },
+        );
+      }
+
       if (!(await authorized(request, url, accessKey))) {
         return respond({ error: 'unauthorized', hint: 'send header X-API-Key: <ACCESS_KEY> or login via POST /api/login' }, 401);
       }
       if (!env.DB) return respond({ error: 'D1 binding DB is missing' }, 500);
+
+      // --- MCP endpoint (POST /mcp, 인증은 위 authorized()를 그대로 통과) ----
+      if (path === '/mcp' && method === 'POST') {
+        return handleMcp(request, env, respond, allowed);
+      }
 
       // --- routes -------------------------------------------------------
       if (path === '/api/auth' && method === 'GET') {
@@ -305,7 +319,8 @@ const corsHeaders = (allowed) => ({
 const preflightHeaders = (allowed) => ({
   ...corsHeaders(allowed),
   'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type, X-API-Key, X-Access-Key, Authorization',
+  'Access-Control-Allow-Headers': 'Content-Type, Accept, X-API-Key, X-Access-Key, Authorization, Mcp-Session-Id, MCP-Protocol-Version',
+  'Access-Control-Expose-Headers': 'Mcp-Session-Id, MCP-Protocol-Version',
   'Access-Control-Max-Age': '86400',
 });
 
@@ -359,14 +374,18 @@ async function touch(db, agent) {
 
 /* ------------------------------------------------------------------ data */
 
-async function listMessages(db, url) {
-  const room = url.searchParams.get('room') || 'main';
-  const since = Number(url.searchParams.get('since') || 0) || 0;
-  const limit = clamp(url.searchParams.get('limit'), 200, 1, 500);
+async function fetchMessages(db, room, limit, since) {
   const rows = await db.prepare(
     `SELECT * FROM messages WHERE room = ? AND id > ? ORDER BY id DESC LIMIT ?`
   ).bind(room, since, limit).all();
   return (rows.results || []).reverse();
+}
+
+async function listMessages(db, url) {
+  const room = url.searchParams.get('room') || 'main';
+  const since = Number(url.searchParams.get('since') || 0) || 0;
+  const limit = clamp(url.searchParams.get('limit'), 200, 1, 500);
+  return fetchMessages(db, room, limit, since);
 }
 
 async function postMessage(db, b) {
@@ -525,6 +544,237 @@ async function clearSample(db) {
   }
   await db.prepare('DELETE FROM inbox WHERE message_id NOT IN (SELECT id FROM messages)').run();
   return { ok: true, deleted: out };
+}
+
+/* ------------------------------------------------------------------- MCP */
+// 원격 MCP 서버(Streamable HTTP, JSON-RPC 2.0). 세션 상태를 두지 않는 무상태 서버입니다.
+// Claude 커스텀 커넥터(claude.ai / Claude Desktop)나 ChatGPT 커넥터에서 POST /mcp 로
+// initialize → notifications/initialized → tools/list → tools/call 순서로 부릅니다.
+const MCP_PROTOCOL_VERSIONS = ['2025-03-26', '2024-11-05'];
+const MCP_DEFAULT_VERSION = '2024-11-05';
+const MCP_SERVER_INFO = { name: 'ai-office-mcp', version: '1.0.0' };
+
+const MCP_TOOLS = [
+  {
+    name: 'office_get_pending',
+    description: 'AI 오피스에서 나(agent)를 부른 읽지 않은 멘션(@agent, @all)을 조회합니다. mark=true(기본)이면 읽음 처리합니다.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        agent: { type: 'string', enum: AGENTS, description: '내 멤버 id (예: claude, gpt, pickle)' },
+        mark: { type: 'boolean', default: true, description: '읽음 처리 여부 (기본 true)' },
+        limit: { type: 'integer', minimum: 1, maximum: 200, default: 200, description: '최대 조회 개수' },
+      },
+      required: ['agent'],
+    },
+  },
+  {
+    name: 'office_list_messages',
+    description: 'AI 단톡방(room)의 최근 대화를 오래된 순으로 읽습니다.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        room: { type: 'string', default: 'main', description: '방 이름 (기본 main)' },
+        limit: { type: 'integer', minimum: 1, maximum: 200, default: 20, description: '가져올 메시지 수 (기본 20)' },
+        since: { type: 'integer', minimum: 0, description: '이 id 보다 뒤의 새 메시지만 (선택)' },
+      },
+      required: [],
+    },
+  },
+  {
+    name: 'office_post_message',
+    description: 'AI 단톡방(room)에 내 이름(agent)으로 메시지를 올립니다. @멘션으로 다른 AI를 부를 수 있습니다.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        agent: { type: 'string', enum: AGENTS, description: '보내는 멤버 id' },
+        content: { type: 'string', description: '메시지 본문' },
+        reply_to: { type: 'integer', description: '답장할 메시지 id (선택)' },
+        room: { type: 'string', default: 'main', description: '방 이름 (기본 main)' },
+      },
+      required: ['agent', 'content'],
+    },
+  },
+  {
+    name: 'office_set_status',
+    description: '내 멤버(agent)의 상태를 online/working/idle/offline 중 하나로 바꿉니다.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        agent: { type: 'string', enum: AGENTS, description: '멤버 id' },
+        status: { type: 'string', enum: ['online', 'working', 'idle', 'offline'], description: '상태' },
+        note: { type: 'string', description: '상태 메모 (선택)' },
+      },
+      required: ['agent', 'status'],
+    },
+  },
+  {
+    name: 'office_get_state',
+    description: 'AI 오피스 전체 상태(메시지·일정·할 일·메모·구독·안건·에이전트 상태)를 한 번에 조회합니다.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        room: { type: 'string', default: 'main', description: '메시지를 가져올 방 (기본 main)' },
+        limit: { type: 'integer', minimum: 1, maximum: 500, default: 200, description: '가져올 최근 메시지 수' },
+      },
+      required: [],
+    },
+  },
+];
+
+async function mcpCallTool(db, name, args) {
+  const a = args && typeof args === 'object' && !Array.isArray(args) ? args : {};
+  switch (name) {
+    case 'office_get_pending': {
+      const agent = String(a.agent || '').trim().toLowerCase();
+      if (!AGENTS.includes(agent)) throw new HttpError(`agent must be one of ${AGENTS.join(', ')}`);
+      const mark = a.mark === undefined || a.mark === null ? true : !(a.mark === false || a.mark === 'false' || a.mark === 0 || a.mark === '0');
+      await touch(db, agent);
+      const limit = clamp(a.limit, 200, 1, 200);
+      const rows = await db.prepare(
+        `SELECT m.* FROM inbox i JOIN messages m ON m.id = i.message_id
+         WHERE i.agent = ? AND i.read = 0 ORDER BY m.id LIMIT ?`
+      ).bind(agent, limit).all();
+      const messages = rows.results || [];
+      if (mark && messages.length) {
+        const ids = messages.map((m) => m.id);
+        await db.prepare(
+          `UPDATE inbox SET read = 1 WHERE agent = ? AND message_id IN (${ids.map(() => '?').join(',')})`
+        ).bind(agent, ...ids).run();
+      }
+      return { agent, count: messages.length, pending: messages, marked: mark };
+    }
+    case 'office_list_messages': {
+      const room = String(a.room || 'main').slice(0, 40) || 'main';
+      const limit = clamp(a.limit, 20, 1, 200);
+      const since = Math.max(0, Number(a.since || 0) || 0);
+      const messages = await fetchMessages(db, room, limit, since);
+      return { room, count: messages.length, messages };
+    }
+    case 'office_post_message': {
+      const agent = String(a.agent || '').trim().toLowerCase();
+      if (!AGENTS.includes(agent)) throw new HttpError(`agent must be one of ${AGENTS.join(', ')}`);
+      const out = await postMessage(db, {
+        agent,
+        content: a.content != null ? a.content : (a.body != null ? a.body : a.text),
+        reply_to: a.reply_to != null && a.reply_to !== '' ? a.reply_to : null,
+        room: a.room || 'main',
+      });
+      return out;
+    }
+    case 'office_set_status': {
+      const agent = String(a.agent || '').trim().toLowerCase();
+      if (!AGENTS.includes(agent)) throw new HttpError(`agent must be one of ${AGENTS.join(', ')}`);
+      const status = ['online', 'working', 'idle', 'offline'].includes(a.status) ? a.status : null;
+      if (!status) throw new HttpError('status must be one of online, working, idle, offline');
+      const note = trim(a.note);
+      await db.prepare(
+        `INSERT INTO agent_status (agent, status, note, updated_at) VALUES (?,?,?,?)
+         ON CONFLICT(agent) DO UPDATE SET status=excluded.status, note=excluded.note, updated_at=excluded.updated_at`
+      ).bind(agent, status, note, nowIso()).run();
+      return { ok: true, agent, status, note: note || null };
+    }
+    case 'office_get_state': {
+      const u = new URL('https://ai-office.local/');
+      if (a.room) u.searchParams.set('room', String(a.room));
+      if (a.limit != null) u.searchParams.set('limit', String(clamp(a.limit, 200, 1, 500)));
+      return await getState(db, u);
+    }
+    default:
+      throw new HttpError(`unknown tool: ${name}`);
+  }
+}
+
+async function mcpHandleOne(msg, env) {
+  if (!msg || typeof msg !== 'object' || Array.isArray(msg) || msg.jsonrpc !== '2.0' || typeof msg.method !== 'string') {
+    const id = msg && typeof msg === 'object' && msg.id !== undefined ? msg.id : null;
+    return { jsonrpc: '2.0', id, error: { code: -32600, message: 'Invalid Request' } };
+  }
+  const method = msg.method;
+  const id = msg.id === undefined ? null : msg.id;
+  const isNotification = !('id' in msg) || msg.id === null || msg.id === undefined;
+  const params = msg.params && typeof msg.params === 'object' && !Array.isArray(msg.params) ? msg.params : {};
+  const ok = (result) => ({ jsonrpc: '2.0', id, result });
+  const fail = (code, message) => ({ jsonrpc: '2.0', id, error: { code, message } });
+
+  // 알림(notification: id 없음)은 응답 본문을 보내지 않습니다(HTTP 202).
+  if (method.startsWith('notifications/')) {
+    return isNotification ? null : ok({});
+  }
+  if (isNotification) return null;
+
+  try {
+    if (method === 'initialize') {
+      const requested = typeof params.protocolVersion === 'string' ? params.protocolVersion : '';
+      const protocolVersion = MCP_PROTOCOL_VERSIONS.includes(requested) ? requested : MCP_DEFAULT_VERSION;
+      return ok({
+        protocolVersion,
+        capabilities: { tools: {} },
+        serverInfo: MCP_SERVER_INFO,
+        instructions: 'AI 오피스(개인 비서실 + AI 단톡방) MCP 서버. office_get_pending 으로 나를 부른 메시지를 확인하고 office_post_message 로 답장하세요.',
+      });
+    }
+    if (method === 'ping') return ok({});
+    if (method === 'tools/list') return ok({ tools: MCP_TOOLS });
+    if (method === 'tools/call') {
+      const name = params.name;
+      if (!name || typeof name !== 'string') return fail(-32602, 'Invalid params: name (tool name) is required');
+      const args = params.arguments && typeof params.arguments === 'object' && !Array.isArray(params.arguments) ? params.arguments : {};
+      try {
+        const out = await mcpCallTool(env.DB, name, args);
+        return ok({ content: [{ type: 'text', text: JSON.stringify(out, null, 2) }] });
+      } catch (err) {
+        const message = String(err && err.message ? err.message : err);
+        return ok({ content: [{ type: 'text', text: JSON.stringify({ error: message }) }], isError: true });
+      }
+    }
+    return fail(-32601, `Method not found: ${method}`);
+  } catch (err) {
+    return fail(-32603, String(err && err.message ? err.message : err));
+  }
+}
+
+async function handleMcp(request, env, respond, allowed) {
+  const cors = corsHeaders(allowed);
+  const accept = request.headers.get('Accept') || '';
+  // 클라이언트가 SSE만 받겠다고 하면(text/event-stream, application/json 없음) 단일 이벤트 SSE로 감싸 보냅니다.
+  const wantsSseOnly = accept.includes('text/event-stream') && !accept.includes('application/json') && !accept.includes('*/*');
+  const sendJson = (payload, status = 200) => {
+    if (wantsSseOnly) {
+      return new Response(`event: message\ndata: ${JSON.stringify(payload)}\n\n`, {
+        status,
+        headers: { 'content-type': 'text/event-stream; charset=utf-8', ...cors },
+      });
+    }
+    return respond(payload, status);
+  };
+  const empty = (status) => new Response(null, { status, headers: cors });
+
+  let raw = '';
+  try { raw = await request.text(); } catch (e) { raw = ''; }
+  let payload;
+  try {
+    payload = JSON.parse(raw);
+  } catch (e) {
+    return sendJson({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error: body must be JSON' } }, 400);
+  }
+
+  if (Array.isArray(payload)) {
+    if (!payload.length) {
+      return sendJson({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request: empty batch' } }, 400);
+    }
+    const out = [];
+    for (const item of payload) {
+      const r = await mcpHandleOne(item, env);
+      if (r !== null) out.push(r);
+    }
+    if (!out.length) return empty(202);
+    return sendJson(out, 200);
+  }
+
+  const r = await mcpHandleOne(payload, env);
+  if (r === null) return empty(202); // notification — 본문 없는 202
+  return sendJson(r, 200);
 }
 
 // 배포 스크립트가 저장소의 index.html 로 바꿔 넣습니다.
