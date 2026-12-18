@@ -118,6 +118,18 @@ export default {
         return respond(await postMessage(env.DB, await body(request)), 201);
       }
 
+      // 가벼운 확인(문지기 폴링용, 별칭 /api/check): 읽기(SELECT)만 하고 온라인 상태(touch)를 쓰지 않습니다.
+      // 10초마다 불러도 agent_status UPDATE 가 없어 D1 쓰기 한도를 쓰지 않고, 본문·읽음 처리도 하지 않습니다.
+      if ((path === '/api/has-pending' || path === '/api/check') && method === 'GET') {
+        const agent = (url.searchParams.get('agent') || '').toLowerCase();
+        if (!AGENTS.includes(agent)) return respond({ error: `agent must be one of ${AGENTS.join(', ')}` }, 400);
+        const row = await env.DB.prepare(
+          `SELECT COUNT(*) AS c FROM inbox WHERE agent = ? AND read = 0`
+        ).bind(agent).first();
+        const count = Number(row && row.c) || 0;
+        return respond({ ok: true, agent, has_pending: count > 0, count });
+      }
+
       if (path === '/api/pending' && method === 'GET') {
         const agent = (url.searchParams.get('agent') || '').toLowerCase();
         if (!AGENTS.includes(agent)) return respond({ error: `agent must be one of ${AGENTS.join(', ')}` }, 400);
