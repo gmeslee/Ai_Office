@@ -22,6 +22,10 @@ cd /d "%~dp0.."
 where node >nul 2>nul
 if errorlevel 1 goto nonode
 
+rem Prefer the official Claude Code native install location (%USERPROFILE%\.local\bin)
+rem over an older or broken copy that may sit earlier on the system PATH.
+if exist "%USERPROFILE%\.local\bin" set "PATH=%USERPROFILE%\.local\bin;%PATH%"
+
 node "pc-bridge\bridge.mjs" %*
 set "RC=%ERRORLEVEL%"
 echo.
