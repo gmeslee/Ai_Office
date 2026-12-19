@@ -56,10 +56,9 @@
   .iconbtn{width:36px; height:36px; border-radius:10px; border:1px solid var(--line); background:var(--card); display:grid; place-items:center; font-size:15px}
   .iconbtn:active{transform:scale(.96)}
 
-  /* agent bar */
-  .agents{display:flex; gap:8px; overflow-x:auto; padding:2px 2px 10px; scrollbar-width:none}
-  .agents::-webkit-scrollbar{display:none}
-  .agent{flex:0 0 auto; display:flex; align-items:center; gap:7px; padding:7px 11px 7px 9px; background:var(--card); border:1px solid var(--line); border-radius:999px}
+  /* agent bar — 9명 전원(나 포함)이 좁은 화면에서도 잘리지 않고 모두 보이도록 줄바꿈합니다. */
+  .agents{display:flex; flex-wrap:wrap; align-items:center; gap:8px; padding:2px 2px 10px}
+  .agent{flex:0 0 auto; display:flex; align-items:center; gap:7px; padding:7px 11px 7px 9px; background:var(--card); border:1px solid var(--line); border-radius:999px; white-space:nowrap}
   .agent .dot{width:8px; height:8px; border-radius:50%; background:var(--dim); box-shadow:0 0 0 3px rgba(255,255,255,.04)}
   .agent .nm{font-size:13px; font-weight:600}
   .agent .st{font-size:11px; color:var(--dim)}
@@ -69,6 +68,13 @@
   .agent[data-status="offline"] .dot{background:#3a4453}
   @keyframes pulse{0%,100%{opacity:1}50%{opacity:.35}}
   .badge{min-width:17px; height:17px; padding:0 5px; border-radius:9px; background:#2c3b52; color:#cfe0f5; font-size:10.5px; display:grid; place-items:center; font-weight:700}
+  @media (max-width:520px){
+    .agents{gap:6px}
+    .agent{gap:5px; padding:5px 9px 5px 7px}
+    .agent .nm{font-size:12.5px}
+    .agent .st{font-size:10.5px}
+    .badge{min-width:15px; height:15px; padding:0 4px; font-size:10px}
+  }
 
   /* tabs */
   nav.tabs{position:sticky; top:0; z-index:20; display:flex; gap:6px; padding:6px; margin-bottom:12px; background:rgba(11,15,20,.86); backdrop-filter:blur(10px); border:1px solid var(--line); border-radius:13px}
