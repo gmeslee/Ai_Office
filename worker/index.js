@@ -34,7 +34,8 @@ const SESSION_TTL_SEC = 2592000; // 30일
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
-    const path = url.pathname.replace(/\/+$/, '') || '/';
+    const rawPath = url.pathname || '/';
+    const path = rawPath.replace(/\/+$/, '') || '/';
     const method = request.method.toUpperCase();
     const allowed = resolveOrigin(env, request.headers.get('Origin'));
 
@@ -47,6 +48,13 @@ export default {
         status,
         headers: { 'content-type': 'application/json; charset=utf-8', ...corsHeaders(allowed), ...extraHeaders },
       });
+
+    // MCP 커넥터(ChatGPT 등)는 연결 전에 OAuth 지원 여부를 알아보려고 /.well-known/* 를 먼저 조회합니다.
+    // 여기서 401 을 돌려주면 커넥터가 "MCP 서버가 인증을 거부했다"고 오판하므로,
+    // 인증 검사보다 먼저 OAuth 미지원을 뜻하는 404 로 무인증 응답합니다.
+    if (rawPath === '/.well-known' || rawPath.startsWith('/.well-known/')) {
+      return respond({ ok: false, error: 'not found' }, 404);
+    }
 
     if (path === '/health') {
       return respond({ ok: true, service: 'ai-office-api', agents: AGENTS, count: AGENTS.length, time: new Date().toISOString() });
@@ -95,7 +103,8 @@ export default {
 
       // MCP(Streamable HTTP): 이 서버는 POST(JSON-RPC 2.0)만 지원합니다. GET SSE 스트림은 제공하지 않습니다.
       // 경로형(/mcp/<key>)은 요청 헤더를 넣을 수 없는 커스텀 커넥터(ChatGPT "No authentication")용 비밀 경로입니다.
-      const mcpPathKey = path.startsWith('/mcp/') ? path.slice('/mcp/'.length) : null;
+      // 끝의 슬래시 1개는 무시해 /mcp/<key>/ 도 /mcp/<key> 와 같게 동작합니다(여분 세그먼트 a/b 는 계속 거부).
+      const mcpPathKey = path.startsWith('/mcp/') ? path.slice('/mcp/'.length).replace(/\/$/, '') : null;
       const isMcpPath = path === '/mcp' || mcpPathKey !== null;
       if (isMcpPath && method !== 'POST') {
         return respond(
