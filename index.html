@@ -96,7 +96,20 @@
   .agenda .bd{margin-top:9px; font-size:13.5px; color:#c9d6e6; white-space:pre-wrap; border-top:1px dashed var(--line); padding-top:9px}
   .agenda .bd.collapsed{display:none}
 
-  #chatList{display:flex; flex-direction:column; gap:12px; padding:2px 0 4px; min-height:120px; overflow-anchor:none}
+  /* 회의실 카드: 카드 높이를 고정한 flex 열로 만들고, 그 안의 #chatList만 자체 스크롤합니다. */
+  .chat-card{display:flex; flex-direction:column; height:clamp(460px, calc(100vh - 250px), 760px); height:clamp(460px, calc(100dvh - 250px), 760px); min-height:380px; padding:12px 12px 8px; overflow:hidden}
+  @media (max-width:520px){
+    .chat-card{height:clamp(420px, calc(100vh - 235px), 680px); height:clamp(420px, calc(100dvh - 235px), 680px); min-height:380px; padding:10px 10px 8px}
+  }
+  .chat-card h3{flex:0 0 auto; margin-bottom:6px}
+  .chat-scroll{position:relative; flex:1 1 auto; min-height:0; display:flex; flex-direction:column}
+  #chatList{flex:1 1 auto; min-height:0; overflow-y:auto; overscroll-behavior:contain; display:flex; flex-direction:column; gap:12px; padding:6px 6px 10px 2px; overflow-anchor:none; scrollbar-width:thin; scrollbar-color:#2c3b52 transparent}
+  #chatList::-webkit-scrollbar{width:8px}
+  #chatList::-webkit-scrollbar-track{background:transparent}
+  #chatList::-webkit-scrollbar-thumb{background:#2c3b52; border-radius:8px; border:2px solid var(--card)}
+  #chatList::-webkit-scrollbar-thumb:hover{background:#3a4d68}
+  .jump-bottom{position:absolute; left:50%; bottom:10px; transform:translateX(-50%); z-index:5; display:inline-flex; align-items:center; gap:4px; padding:6px 13px; border-radius:999px; border:1px solid #33496a; background:rgba(24,33,48,.94); color:#cfe0f5; font-size:12.5px; font-weight:700; box-shadow:0 6px 18px rgba(0,0,0,.45); backdrop-filter:blur(6px); white-space:nowrap}
+  .jump-bottom:active{transform:translateX(-50%) scale(.96)}
   .msg{display:flex; gap:9px; align-items:flex-start}
   .msg .av{flex:0 0 30px; width:30px; height:30px; border-radius:50%; display:grid; place-items:center; font-size:12.5px; font-weight:800; color:#0b0f14; margin-top:2px}
   .msg .body{max-width:calc(100% - 46px); min-width:0}
@@ -114,7 +127,7 @@
   @media (hover:none){ .replybtn{opacity:.6} }
   .msg .meta time{font-size:11px; color:var(--dim)}
 
-  .composer{position:sticky; bottom:0; background:linear-gradient(180deg,rgba(20,27,36,0),var(--card) 16%); padding:10px 0 2px}
+  .composer{flex:0 0 auto; position:static; margin-top:4px; border-top:1px solid var(--line); background:var(--card); padding:8px 0 2px}
   .mentions{display:flex; gap:6px; overflow-x:auto; padding-bottom:8px; scrollbar-width:none}
   .mentions::-webkit-scrollbar{display:none}
   .chip{padding:5px 10px; border-radius:999px; border:1px solid var(--line); background:var(--card); font-size:12.5px; font-weight:600; color:#c3d2e4; white-space:nowrap}
@@ -228,10 +241,13 @@
   <!-- ----- 단톡방 ----- -->
   <div id="tab-chat">
     <div id="agendaWrap"></div>
-    <div class="card" style="padding:12px 12px 6px">
+    <div class="card chat-card">
       <h3>💬 회의실 <span class="cnt" id="chatCnt"></span><span class="spacer"></span>
         <span class="note" id="syncInfo"></span></h3>
-      <div id="chatList"></div>
+      <div class="chat-scroll">
+        <div id="chatList"></div>
+        <button id="btnJumpBottom" class="jump-bottom hidden" type="button" title="최신 메시지로">↓ 최신</button>
+      </div>
       <div class="composer">
         <div class="mentions" id="mentionBar"></div>
         <div id="replyBarWrap"></div>
@@ -548,22 +564,33 @@
   let _lastMsgLen = 0;
 
   /* ---------------- chat scroll ----------------
-     채팅 카드 맨 아래에는 입력창(.composer, sticky)과 페이지 하단 여백(#app padding-bottom 96px)이
-     #chatList 뒤에 더 있습니다. 예전처럼 list.scrollIntoView({block:'end'})를 쓰면 #chatList 끝이
-     '뷰포트' 끝에 맞춰져 실제 문서 바닥보다 ~190px 위에서 멈추고(입력창이 마지막 메시지를 덮음),
-     그 뒤로는 바닥 판정(120px)에도 걸리지 않아 새 답장이 와도 아래로 따라가지 않았습니다.
-     그래서 '문서의 실제 바닥' 기준으로 스크롤하고, 바닥 근처/입력 중일 때만 새 메시지를 따라갑니다. */
-  function isChatNearBottom(threshold = 140) {
-    const doc = document.documentElement;
-    return (doc.scrollHeight - window.scrollY - window.innerHeight) <= threshold;
+     회의실 카드(.chat-card)는 높이가 고정된 flex 열이고, 그 안의 #chatList만 자체 스크롤합니다.
+     문서(window)가 아니라 #chatList의 scrollTop/scrollHeight/clientHeight로 바닥 여부를 판정하고,
+     바닥 근처에 있거나 입력 중일 때만 새 메시지를 따라갑니다. 위쪽을 읽고 있으면 읽던 위치를
+     유지해 새 메시지가 와도 화면이 튀지 않습니다. */
+  const CHAT_BOTTOM_THRESHOLD = 140;
+  const CHAT_JUMP_THRESHOLD = 160;
+  function chatListEl() { return $('#chatList'); }
+  function isChatNearBottom(threshold = CHAT_BOTTOM_THRESHOLD) {
+    const list = chatListEl();
+    if (!list) return true;
+    return (list.scrollHeight - list.scrollTop - list.clientHeight) <= threshold;
+  }
+  function updateJumpButton() {
+    const list = chatListEl(), btn = $('#btnJumpBottom');
+    if (!list || !btn) return;
+    const dist = list.scrollHeight - list.scrollTop - list.clientHeight;
+    btn.classList.toggle('hidden', !(dist > CHAT_JUMP_THRESHOLD));
   }
   function scrollChatToBottom(smooth) {
-    const doc = document.documentElement;
-    const top = Math.max(0, doc.scrollHeight - window.innerHeight);
+    const list = chatListEl();
+    if (!list) return;
+    const top = Math.max(0, list.scrollHeight - list.clientHeight);
     if (smooth) {
-      try { window.scrollTo({ top, behavior: 'smooth' }); return; } catch (e) { /* fallback */ }
+      try { list.scrollTo({ top, behavior: 'smooth' }); return; } catch (e) { /* fallback */ }
     }
-    window.scrollTo(0, top);
+    list.scrollTop = top;
+    updateJumpButton();
   }
 
   function render() {
@@ -646,10 +673,10 @@
     _lastMsgLen = msgs.length;
 
     $('#chatCnt').textContent = msgs.length ? msgs.length + '개' : '';
-    if (!msgs.length) { list.innerHTML = '<div class="empty">아직 메시지가 없습니다. 아래에 적고 @ 로 불러 보세요.</div>'; return; }
+    if (!msgs.length) { list.innerHTML = '<div class="empty">아직 메시지가 없습니다. 아래에 적고 @ 로 불러 보세요.</div>'; updateJumpButton(); return; }
 
     const byId = Object.fromEntries(msgs.map(m => [m.id, m]));
-    const prevY = window.scrollY;
+    const prevTop = list.scrollTop;
     const chatActive = !$('#tab-chat').classList.contains('hidden');
     const input = $('#msgInput');
     const composing = document.activeElement === input || !!(input && input.value.trim());
@@ -676,17 +703,18 @@
     $$('[data-reply]', list).forEach(b => b.onclick = () => setReply(Number(b.dataset.reply)));
 
     // 다른 탭(비서실·브릿지)에 있으면 채팅 스크롤은 건드리지 않습니다.
-    if (!chatActive) return;
+    if (!chatActive) { list.scrollTop = prevTop; return; }
     if (isInitial) {
       // 첫 진입: 최신 대화가 바로 보이도록 즉시 맨 아래로
-      scrollChatToBottom(false);
+      list.scrollTop = list.scrollHeight;
     } else if (hasNew && (nearBottom || composing)) {
       // 새 메시지 도착 + (바닥 근처에 있었거나 입력 중): 새 메시지가 보이도록 맨 아래로 따라감
       scrollChatToBottom(true);
-    } else if (window.scrollY !== prevY) {
-      // 새 메시지가 없거나(수정·삭제 등) 위쪽을 읽고 있었으면 읽던 위치 유지 — 맨 위로 튀지 않음
-      window.scrollTo(0, prevY);
+    } else {
+      // 새 메시지가 없거나 위쪽을 읽고 있었으면 읽던 위치 유지 — innerHTML 교체로 맨 위(0)가 되지 않게
+      list.scrollTop = prevTop;
     }
+    updateJumpButton();
   }
 
   function renderDesk() {
@@ -893,6 +921,10 @@
     };
 
     $('#btnSend').onclick = send;
+    const chatList = $('#chatList');
+    chatList.addEventListener('scroll', updateJumpButton, { passive: true });
+    window.addEventListener('resize', updateJumpButton);
+    $('#btnJumpBottom').onclick = () => scrollChatToBottom(true);
     $('#msgInput').addEventListener('keydown', e => {
       if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
     });
