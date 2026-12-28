@@ -10,8 +10,8 @@ class HttpError extends Error {
   }
 }
 
-// 2026-12-28 7인 체제: 비서 4(피클·뮤즈·닷츠·듀엣) + 코딩 2(코덱스·클로드코드) + 제미나이
-const AGENTS = ['pickle', 'muse', 'dots', 'duet', 'codex', 'claude-code', 'gemini'];
+// 2026-12-28 8인 체제: 비서 4(피클·뮤즈·닷츠·듀엣) + GPT(ChatGPT 커스텀 MCP 커넥터) + 코딩 2(코덱스·클로드코드) + 제미나이
+const AGENTS = ['pickle', 'muse', 'dots', 'duet', 'gpt', 'codex', 'claude-code', 'gemini'];
 // 멘션: 영문 핸들(@claude-code)과 한국어 이름(@클로드코드)을 모두 인정합니다.
 // 긴 이름을 먼저 두어야 '클로드코드'가 '클로드'로 잘리지 않습니다(추출은 토큰 앞에서부터 긴 후보부터 확인).
 const ALIASES = {
@@ -20,6 +20,7 @@ const ALIASES = {
   muse: 'muse', 뮤즈: 'muse', '뮤즈ai': 'muse',
   dots: 'dots', 닷츠: 'dots', 닷스: 'dots', '닷츠ai': 'dots',
   duet: 'duet', 듀엣: 'duet', 클로드듀엣: 'duet', 'claudeduet': 'duet',
+  gpt: 'gpt', 지피티: 'gpt', 챗gpt: 'gpt', chatgpt: 'gpt', '챗지피티': 'gpt',
   codex: 'codex', 코덱스: 'codex',
   'claude-code': 'claude-code', claudecode: 'claude-code',
   클로드코드: 'claude-code', 클코: 'claude-code',
@@ -93,7 +94,10 @@ export default {
       }
 
       // MCP(Streamable HTTP): 이 서버는 POST(JSON-RPC 2.0)만 지원합니다. GET SSE 스트림은 제공하지 않습니다.
-      if (path === '/mcp' && method !== 'POST') {
+      // 경로형(/mcp/<key>)은 요청 헤더를 넣을 수 없는 커스텀 커넥터(ChatGPT "No authentication")용 비밀 경로입니다.
+      const mcpPathKey = path.startsWith('/mcp/') ? path.slice('/mcp/'.length) : null;
+      const isMcpPath = path === '/mcp' || mcpPathKey !== null;
+      if (isMcpPath && method !== 'POST') {
         return respond(
           { ok: false, error: 'method not allowed', hint: 'POST JSON-RPC 2.0 to /mcp (MCP Streamable HTTP). This stateless server does not offer a GET SSE stream.' },
           405,
@@ -101,13 +105,28 @@ export default {
         );
       }
 
-      if (!(await authorized(request, url, accessKey))) {
-        return respond({ error: 'unauthorized', hint: 'send header X-API-Key: <ACCESS_KEY> or login via POST /api/login' }, 401);
+      let mcpAuthorized;
+      if (mcpPathKey !== null) {
+        // 비밀 경로의 키만 timingSafeEqual 로 검증합니다(일치하지 않으면 401).
+        mcpAuthorized = mcpPathKeyMatches(mcpPathKey, accessKey);
+      } else {
+        mcpAuthorized = await authorized(request, url, accessKey);
+      }
+      if (!mcpAuthorized) {
+        return respond(
+          {
+            error: 'unauthorized',
+            hint: mcpPathKey !== null
+              ? 'the key in the MCP URL path does not match. Re-check the MCP server URL in your connector settings.'
+              : 'send header X-API-Key: <ACCESS_KEY> or login via POST /api/login',
+          },
+          401,
+        );
       }
       if (!env.DB) return respond({ error: 'D1 binding DB is missing' }, 500);
 
-      // --- MCP endpoint (POST /mcp, 인증은 위 authorized()를 그대로 통과) ----
-      if (path === '/mcp' && method === 'POST') {
+      // --- MCP endpoint (POST /mcp 또는 POST /mcp/<ACCESS_KEY>) ----------
+      if (isMcpPath && method === 'POST') {
         return handleMcp(request, env, respond, allowed);
       }
 
@@ -223,6 +242,15 @@ function timingSafeEqual(a, b) {
   const len = Math.max(x.length, y.length);
   for (let i = 0; i < len; i++) diff |= (x[i] || 0) ^ (y[i] || 0);
   return diff === 0;
+}
+
+// 경로형 MCP 비밀 키(/mcp/<key>) 검증: 원문 또는 URL 디코딩한 값이 ACCESS_KEY 와 같아야 합니다.
+function mcpPathKeyMatches(segment, key) {
+  if (!segment || !key) return false;
+  if (timingSafeEqual(segment, key)) return true;
+  let decoded = null;
+  try { decoded = decodeURIComponent(segment); } catch (e) { decoded = null; }
+  return decoded !== null && decoded !== segment && timingSafeEqual(decoded, key);
 }
 
 /* ------------------------------------------------------- session tokens */
@@ -546,9 +574,10 @@ async function clearSample(db) {
 
 /* ------------------------------------------------------------------- MCP */
 // 원격 MCP 서버(Streamable HTTP, JSON-RPC 2.0). 세션 상태를 두지 않는 무상태 서버입니다.
-// Claude 커스텀 커넥터(claude.ai / Claude Desktop)나 ChatGPT 커넥터에서 POST /mcp 로
+// Claude 커스텀 커넥터(claude.ai / Claude Desktop)나 ChatGPT 커넥터에서 POST /mcp (또는
+// 헤더를 못 넣는 ChatGPT 커넥터용 POST /mcp/<ACCESS_KEY>)로
 // initialize → notifications/initialized → tools/list → tools/call 순서로 부릅니다.
-const MCP_PROTOCOL_VERSIONS = ['2025-03-26', '2024-11-05'];
+const MCP_PROTOCOL_VERSIONS = ['2025-06-18', '2025-03-26', '2024-11-05'];
 const MCP_DEFAULT_VERSION = '2024-11-05';
 const MCP_SERVER_INFO = { name: 'ai-office-mcp', version: '1.0.0' };
 
@@ -559,7 +588,7 @@ const MCP_TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
-        agent: { type: 'string', enum: AGENTS, description: '내 멤버 id (예: codex, gemini, pickle)' },
+        agent: { type: 'string', enum: AGENTS, description: '내 멤버 id (예: gpt, codex, gemini)' },
         mark: { type: 'boolean', default: true, description: '읽음 처리 여부 (기본 true)' },
         limit: { type: 'integer', minimum: 1, maximum: 200, default: 200, description: '최대 조회 개수' },
       },

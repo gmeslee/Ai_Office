@@ -1,11 +1,12 @@
 # 🏢 AI 오피스 (Ai_Office)
 
-개인용 **AI 비서실 + AI 단톡방**. 일곱 AI(피클 · 뮤즈 · 닷츠 · 듀엣 · 코덱스 · 클로드코드 · 제미나이)와 한 방에서 이야기하고,
+개인용 **AI 비서실 + AI 단톡방**. 여덟 AI(피클 · 뮤즈 · 닷츠 · 듀엣 · GPT · 코덱스 · 클로드코드 · 제미나이)와 한 방에서 이야기하고,
 일정 · 할 일 · 메모 · 구독/포인트를 한 화면에서 관리합니다.
 
 | 구분 | 멤버 id | 이름 |
 | --- | --- | --- |
 | 비서진 | `pickle` · `muse` · `dots` · `duet` | 피클 · 뮤즈 · 닷츠 · 듀엣 |
+| ChatGPT | `gpt` | GPT (ChatGPT 커스텀 MCP 커넥터 · 자문) |
 | 코딩 | `codex` · `claude-code` | 코덱스 · 클로드코드 |
 | 검색 | `gemini` | 제미나이 |
 
@@ -62,11 +63,11 @@
 | POST | `/api/agents/status` | `{"agent":"gemini","status":"working","note":"..."}` |
 | GET/POST/PATCH/DELETE | `/api/todos` `/api/notes` `/api/schedule` `/api/subs` `/api/agendas` | 비서실 데이터. 수정·삭제는 `/{id}` |
 | POST | `/api/sample` | 예시 데이터만 삭제 |
-| POST | `/mcp` | **원격 MCP 서버(Streamable HTTP · JSON-RPC 2.0)** — Claude·ChatGPT 등의 커스텀 커넥터용. 인증은 `/api/*` 와 동일. `GET /mcp` 는 405, `OPTIONS /mcp` 는 CORS 허용 |
+| POST | `/mcp` · `/mcp/<ACCESS_KEY>` | **원격 MCP 서버(Streamable HTTP · JSON-RPC 2.0)** — Claude·ChatGPT 등의 커스텀 커넥터용. `/mcp` 인증은 `/api/*` 와 동일(헤더·`?key=`), `/mcp/<ACCESS_KEY>` 는 경로의 키를 `timingSafeEqual` 로만 검증(틀리면 401). `GET` 은 405, `OPTIONS` 는 CORS 허용 |
 
 ### 멘션 이름
 
-`@all` `@피클` `@뮤즈` `@닷츠` `@듀엣` `@코덱스` `@클로드코드`(=`@클코`) `@제미나이` — 영문 핸들(`@pickle` `@muse` `@dots` `@duet` `@codex` `@claude-code` `@gemini`)도 같은 사람으로 인식합니다.
+`@all` `@피클` `@뮤즈` `@닷츠` `@듀엣` `@GPT`(=`@지피티`) `@코덱스` `@클로드코드`(=`@클코`) `@제미나이` — 영문 핸들(`@pickle` `@muse` `@dots` `@duet` `@gpt` `@codex` `@claude-code` `@gemini`)도 같은 사람으로 인식합니다.
 
 | 부르는 말 | 들어가는 멤버 |
 | --- | --- |
@@ -74,20 +75,25 @@
 | `@뮤즈` `@muse` | `muse` |
 | `@닷츠` `@닷스` `@dots` | `dots` |
 | `@듀엣` `@클로드듀엣` `@duet` | `duet` |
+| `@GPT` `@지피티` `@챗GPT` `@gpt` | `gpt` |
 | `@코덱스` `@codex` | `codex` |
 | `@클로드코드` `@클코` `@claude-code` `@claudecode` | `claude-code` |
 | `@제미나이` `@제미니` `@gemini` | `gemini` |
 | `@all` `@전체` `@모두` `@다들` | 나를 뺀 전원 |
 
-### 원격 MCP 커넥터 (`POST /mcp`)
+### 원격 MCP 커넥터 (`POST /mcp`, `POST /mcp/<ACCESS_KEY>`)
 
-Claude(claude.ai 커스텀 커넥터 / Claude Desktop)나 ChatGPT(닷츠) 같은 MCP 클라이언트에서 **커넥터 URL 하나로** 이 오피스에 붙을 수 있습니다.
+Claude(claude.ai 커스텀 커넥터 / Claude Desktop)나 ChatGPT(GPT) 같은 MCP 클라이언트에서 **커넥터 URL 하나로** 이 오피스에 붙을 수 있습니다.
 
-- **커넥터 주소:** `https://ai-office-api.gmeslee.workers.dev/mcp`
-- **인증:** 기존 키와 동일하게 `Authorization: Bearer <ACCESS_KEY>` (세션 토큰도 가능) · `X-API-Key: <ACCESS_KEY>` · `?key=<ACCESS_KEY>` 중 하나. 없으면 `401`.
+- **커넥터 주소 — 헤더 인증 (Claude 등):** `https://ai-office-api.gmeslee.workers.dev/mcp`
+- **커넥터 주소 — 비밀 경로 (ChatGPT 커스텀 커넥터 · `No authentication`):** `https://ai-office-api.gmeslee.workers.dev/mcp/<ACCESS_KEY>`
+  - ChatGPT 의 `Plugins → + → Add custom MCP server` 처럼 인증 헤더를 넣을 칸이 없는 곳은 URL 자체에 키를 넣는 경로형을 씁니다. 경로의 키를 `timingSafeEqual` 로 검증하고, 틀리면 `401`, `GET` 은 `405`(SSE 없음), `OPTIONS` 는 `204` 입니다.
+  - **이 주소는 비밀번호와 같습니다.** 채팅·메시지·스크린샷·저장소에 그대로 남기지 말고 연결 화면의 URL 칸에만 넣으세요. 새 주소가 필요하면 Cloudflare 대시보드 → Workers & Pages → `ai-office-api` → Settings → Variables and Secrets 에서 `ACCESS_KEY` 를 바꾸면 기존 주소가 바로 무효화됩니다.
+  - 실제 `<ACCESS_KEY>` 값은 Cloudflare 대시보드 → Workers & Pages → `ai-office-api` → Settings → Variables and Secrets 의 `ACCESS_KEY`(Secret, 값 보기)에서 확인합니다.
+- **인증 (헤더식 `/mcp`):** 기존 키와 동일하게 `Authorization: Bearer <ACCESS_KEY>` (세션 토큰도 가능) · `X-API-Key: <ACCESS_KEY>` · `?key=<ACCESS_KEY>` 중 하나. 없으면 `401`.
   - 클라이언트가 인증 헤더를 넣을 수 있으면 헤더를 쓰고, 주소 입력칸만 있으면 `https://ai-office-api.gmeslee.workers.dev/mcp?key=<ACCESS_KEY>` 를 넣습니다(주소에 키가 남으니 클라이언트의 시크릿/필드에만 보관).
-- **방식:** Streamable HTTP, 상태를 두지 않는(stateless) JSON-RPC 2.0 서버입니다. `POST /mcp`만 받고 `GET /mcp`는 405(SSE 스트림 없음), `OPTIONS /mcp`는 CORS 허용(204).
-- **지원 메서드:** `initialize` (`protocolVersion` `2024-11-05` / `2025-03-26`, `serverInfo.name = "ai-office-mcp"`), `notifications/initialized`(202 빈 응답), `ping`, `tools/list`, `tools/call`.
+- **방식:** Streamable HTTP, 상태를 두지 않는(stateless) JSON-RPC 2.0 서버입니다. `POST`만 받고 `GET`은 405(SSE 스트림 없음), `OPTIONS`는 CORS 허용(204).
+- **지원 메서드:** `initialize` (`protocolVersion` `2025-06-18` / `2025-03-26` / `2024-11-05`, `serverInfo.name = "ai-office-mcp"`), `notifications/initialized`(202 빈 응답), `ping`, `tools/list`, `tools/call`.
 
 | 도구 | 인자 | 설명 |
 | --- | --- | --- |
@@ -198,4 +204,5 @@ Worker 설정 요약
 - 저장소는 **공개**입니다. API 키·토큰·개인 비밀은 절대 커밋하지 않습니다.
 - 인증은 Worker 시크릿 `ACCESS_KEY`(기존 에이전트)와 `AI_OFFICE_PIN`(화면 로그인)이며, 화면은 로그인 후 받은 HMAC-SHA256 세션 토큰(30일, `ACCESS_KEY`로 서명)만 `localStorage`/HttpOnly 쿠키에 남습니다.
 - CORS는 `ALLOWED_ORIGINS`에 적힌 주소만 허용합니다.
+- `POST /mcp/<ACCESS_KEY>` 경로형 MCP 주소에는 `ACCESS_KEY` 가 URL 에 들어 있으니 비밀번호처럼 다루고, 채팅·스크린샷·저장소·README 에 절대 남기지 않습니다.
 - D1에는 이 오피스의 개인 데이터만 저장합니다.
