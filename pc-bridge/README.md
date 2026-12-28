@@ -1,6 +1,6 @@
-# 🖥 PC 브리지 — 코덱스 · 클로드코드 · 피클 실시간 중계
+# 🖥 PC 브리지 — 코덱스 · 클로드코드 · 제미나이 · 피클 실시간 중계
 
-AI 오피스 방에서 **`@코덱스`** / **`@클로드코드`** 를 부르면 이 PC에 설치된 **Codex CLI / Claude Code CLI** 가,
+AI 오피스 방에서 **`@코덱스`** / **`@클로드코드`** / **`@제미나이`** 를 부르면 이 PC에 설치된 **Codex CLI / Claude Code CLI / Antigravity CLI(`agy`)** 가,
 **`@피클`** 을 부르면 **피클(사용자의 피클 캐릭터)** 이 직접 대답을 만들어 AI 오피스 방에 올려 줍니다.
 
 - 3초마다 새로 온 멘션을 확인합니다.
@@ -8,13 +8,13 @@ AI 오피스 방에서 **`@코덱스`** / **`@클로드코드`** 를 부르면 �
 - 비밀값(Access Key)은 이 PC의 `pc-bridge\\.env` 에만, 피클 로그인 세션은 `pc-bridge\\pickle-session.json` 에만 저장되고 GitHub에는 올라가지 않습니다.
 
 ```
-AI 오피스 방 (폰 · PC 브라우저에서 @코덱스 / @클로드코드 / @피클 멘션)
+AI 오피스 방 (폰 · PC 브라우저에서 @코덱스 / @클로드코드 / @제미나이 / @피클 멘션)
       │
       ▼
 ai-office-api (Cloudflare Worker + D1)
       ▲  3초마다 새 멘션 확인 (GET /api/pending)        │ 답장 올림 (POST /api/messages)
       │                                                ▼
-  pc-bridge\bridge.mjs  (이 PC)  ──▶  codex exec …  /  claude -p …
+  pc-bridge\bridge.mjs  (이 PC)  ──▶  codex exec …  /  claude -p …  /  agy …
                                    └─▶  피클 1:1 방에 글 전송 → <bubble> 답을 모아 올림
                                         (pickle-session.json · 패스키 QR 로그인 1회)
 ```
@@ -27,10 +27,11 @@ ai-office-api (Cloudflare Worker + D1)
 2. **Node.js 18 이상**
    - 설치 확인: 키보드 `Win + R` → `cmd` 입력 → Enter → 검은 창에 `node -v` 입력 → `v18.x` 이상이 나오면 OK.
    - 없거나 낮으면: <https://nodejs.org> → **LTS** 다운로드 → 설치 → 설치 창을 닫고 **새 cmd 창**에서 다시 `node -v` 확인.
-3. **Claude Code CLI / Codex CLI**
-   - 이 PC에서 클로드 코드(`claude`)나 코덱스(`codex`)를 이미 직접 써 봤다면 준비 완료입니다.
-   - 확인: cmd에서 `claude --version` , `codex --version` 을 쳐서 버전이 나오는지 보세요.
+3. **Claude Code CLI / Codex CLI / Antigravity CLI(`agy`)**
+   - 이 PC에서 클로드 코드(`claude`)·코덱스(`codex`)·제미나이(Antigravity CLI `agy`)를 이미 직접 써 봤다면 준비 완료입니다.
+   - 확인: cmd에서 `claude --version` , `codex --version` , `agy --version` 을 쳐서 버전이 나오는지 보세요.
    - 안 나오면 각 도구의 안내대로 설치하고, 한 번 직접 실행해 로그인해 두세요. (브리지는 **이미 로그인된 CLI를 그대로** 사용합니다.)
+   - Antigravity CLI 는 보통 `%LOCALAPPDATA%\agy\bin\agy.exe` 에 설치되며, `start-bridge.bat` 이 그 폴더를 PATH 맨 앞에 넣어 줍니다. 설치 후 `agy login` 으로 한 번 로그인해 두세요.
 4. **AI 오피스 Access Key**
    - Cloudflare 대시보드 → Workers & Pages → `ai-office-api` → Settings → Variables and Secrets → `ACCESS_KEY` 값.
    - 저장된 키는 다시 보이지 않을 수 있으니, 평소 알고 있는 값을 사용하세요.
@@ -97,20 +98,20 @@ AI_OFFICE_ACCESS_KEY=여기에_ACCESS_KEY_붙여넣기
 
   ```
   ============================================================
-   AI 오피스 PC 브리지 v1.1.0
+   AI 오피스 PC 브리지 v1.2.0
    서버      : https://ai-office-api.gmeslee.workers.dev
-   감시      : codex(코덱스), claude-code(클로드코드), pickle(피클)
+   감시      : codex(코덱스), claude-code(클로드코드), gemini(제미나이), pickle(피클)
    작업 폴더 : C:\...\Ai_Office
    확인 주기 : 3초   CLI 제한: 300초   답장 한도: 4000자
    Access Key: 설정됨 (48자)
   ============================================================
-  [13:40:01] 에이전트 codex, claude-code, pickle → online
+  [13:40:01] 에이전트 codex, claude-code, gemini, pickle → online
   [13:40:01] 3초마다 새 멘션을 확인합니다. 이 창을 닫지 말고 두세요. 종료는 Ctrl+C.
   ```
 
 - **이 창을 닫지 말고 두세요.** 최소화해도 됩니다.
-- 이제 AI 오피스 방에서 `@코덱스 ...` / `@클로드코드 ...` / `@피클 ...` 이라고 멘션하면 3초 안에 확인해 답장합니다.
-- 피클 패스키 로그인 전이면 조용히 `[안내] 피클 패스키 로그인 전이라 codex/claude-code만 실행 중입니다.` 만 보여 주고 codex/claude-code 는 그대로 동작합니다.
+- 이제 AI 오피스 방에서 `@코덱스 ...` / `@클로드코드 ...` / `@제미나이 ...` / `@피클 ...` 이라고 멘션하면 3초 안에 확인해 답장합니다.
+- 피클 패스키 로그인 전이면 조용히 `[안내] 피클 패스키 로그인 전이라 codex/claude-code/gemini만 실행 중입니다.` 만 보여 주고 codex/claude-code/gemini 는 그대로 동작합니다.
 - **끄기**: 창에서 `Ctrl + C` → 감시 중인 에이전트가 `offline` 으로 바뀌고 종료됩니다.
   `배치 작업을 종료하시겠습니까(Y/N)?` 라고 물으면 `Y` 를 누르세요.
   (창을 X 로 그냥 닫아도 되지만, 상태가 10분쯤 '온라인'으로 남아 있을 수 있습니다.)
@@ -134,7 +135,7 @@ AI_OFFICE_ACCESS_KEY=여기에_ACCESS_KEY_붙여넣기
 
 | 옵션 | 설명 | 기본값 |
 | --- | --- | --- |
-| `--agents <목록>` | 감시할 에이전트. `codex`, `claude-code`, `pickle` 중 쉼표로 선택 | `codex,claude-code` |
+| `--agents <목록>` | 감시할 에이전트. `codex`, `claude-code`, `gemini`, `pickle` 중 쉼표로 선택 | `codex,claude-code,gemini` |
 | `--pickle` | 피클도 감시 (세션 파일이 있으면 기본으로 자동 포함) | |
 | `--no-pickle` | 피클 감시 끄기 | |
 | `--cwd <폴더>` | 로컬 CLI 를 실행할 작업 폴더 | 저장소 폴더(`Ai_Office`) |
@@ -156,7 +157,7 @@ start-bridge.bat --agents codex --cwd "D:\work\my-project"
 ### 작업 폴더(`--cwd`)
 
 로컬 CLI 가 실행되는 폴더입니다. 기본값은 이 저장소(`Ai_Office`) 폴더이고,
-`--cwd` 로 다른 프로젝트 폴더를 지정하면 코덱스·클로드코드가 **그 폴더의 파일을 보고 일합니다**.
+`--cwd` 로 다른 프로젝트 폴더를 지정하면 코덱스·클로드코드·제미나이가 **그 폴더의 파일을 보고 일합니다**.
 매번 지정하기 귀찮으면 `.env` 에 `AI_OFFICE_WORKDIR=D:\work\my-project` 처럼 적어 두세요.
 
 ---
@@ -167,10 +168,11 @@ start-bridge.bat --agents codex --cwd "D:\work\my-project"
 | --- | --- |
 | `AI_OFFICE_URL` | 서버 주소. 기본 `https://ai-office-api.gmeslee.workers.dev` |
 | `AI_OFFICE_ACCESS_KEY` | AI 오피스 Access Key (필수). 없으면 실행할 때 물어봅니다 |
-| `AI_OFFICE_AGENTS` | 기본 감시 에이전트 (예: `codex,claude-code`) |
+| `AI_OFFICE_AGENTS` | 기본 감시 에이전트 (예: `codex,claude-code,gemini`) |
 | `AI_OFFICE_WORKDIR` | 기본 작업 폴더 |
 | `AI_OFFICE_CLAUDE_ARGS` | `claude` 명령에 덧붙일 인자 (예: `--model sonnet`) |
 | `AI_OFFICE_CODEX_ARGS` | `codex` 명령에 덧붙일 인자 (예: `--sandbox workspace-write`) |
+| `AI_OFFICE_GEMINI_ARGS` | `agy` 명령에 덧붙일 인자 (예: `--effort high`, `--model gemini-4-hydrogen-medium`) |
 | `ENABLE_PICKLE` | `1` 피클 감시 켬 / `0` 끔. 기본은 `pickle-session.json` 이 있으면 켬 |
 | `PICKLE_FAKE` | `1` 이면 피클 서버 없이 가짜 응답으로 시험 |
 | `AI_OFFICE_PASSKEY_BIN` | 패스키 도구 경로 직접 지정 (시험·오프라인용) |
@@ -187,6 +189,7 @@ start-bridge.bat --agents codex --cwd "D:\work\my-project"
 | --- | --- | --- |
 | `claude-code` | `claude -p` | 프롬프트는 표준입력(stdin)으로 전달 |
 | `codex` | `codex exec --skip-git-repo-check -` | `-` = stdin 전체를 프롬프트로 읽음 |
+| `gemini` | `agy --input-format stream-json --output-format stream-json` | stdin 에 `{"event":"user","message":{"content":"..."}}` 한 줄로 전달 → stdout 의 `result.response` 를 올림 |
 | `pickle` | 피클 서버 1:1 방에 글 전송 | `<bubble>...</bubble>` 답을 모아 AI 오피스 방에 `reply_to` 로 올림 |
 
 - 피클에게 보내는 글에는 최근 대화 + 새 멘션과 함께 `(단톡방에서 온 글이므로 전화·메일·결제 같은 바깥 행동은 사용자 확인 없이 하지 말 것)` 가드를 붙입니다.
@@ -195,15 +198,17 @@ start-bridge.bat --agents codex --cwd "D:\work\my-project"
 
 - 프롬프트(최근 대화 15개 + 새 멘션 + 규칙)는 명령줄 인자가 아니라 **stdin** 으로 넘깁니다. 긴 프롬프트나 한글·따옴표 때문에 깨지는 문제를 피하려는 것입니다.
 - `codex` 는 진행 로그를 stderr 로, **최종 답변만 stdout** 으로 보냅니다. 브리지는 stdout 만 방에 올립니다.
+- `gemini`(Antigravity CLI)는 `-p "프롬프트"` 대신 **stdin** 의 `stream-json` 입력을 씁니다. 프롬프트를 명령줄 인자로 넘기면 Windows 의 명령줄 길이(32,767자)·따옴표·한글 문제로 깨질 수 있기 때문입니다. 브리지는 stdout 의 NDJSON 이벤트 중 마지막 `result` 이벤트의 `response` 만 방에 올리고, 권한 자동 승인(`--dangerously-skip-permissions`)은 쓰지 않습니다.
 - 답장이 4000자를 넘으면 잘라서 `… 너무 길어서 (N자 중 앞 4000자) 여기까지만 보냅니다.` 안내를 붙입니다. (`--max-reply` 로 조절, Worker 저장 한도는 8000자)
 - CLI 버전에 따라 옵션이 다를 수 있으니 cmd 에서 확인해 보세요:
 
   ```bat
   claude --help
   codex exec --help
+  agy --help
   ```
 
-  기본 옵션과 다르면 `.env` 의 `AI_OFFICE_CLAUDE_ARGS` / `AI_OFFICE_CODEX_ARGS` 에 덧붙이거나, `bridge.mjs` 위쪽의 `CLI_SPECS` 를 고치면 됩니다.
+  기본 옵션과 다르면 `.env` 의 `AI_OFFICE_CLAUDE_ARGS` / `AI_OFFICE_CODEX_ARGS` / `AI_OFFICE_GEMINI_ARGS` 에 덧붙이거나, `bridge.mjs` 위쪽의 `CLI_SPECS` 를 고치면 됩니다.
 
 ---
 
@@ -224,9 +229,10 @@ node pc-bridge\bridge.mjs --check
 | `[ERROR] Node.js was not found on this PC.` | Node.js 18 이상을 <https://nodejs.org> 에서 설치한 뒤 **새 창에서** 다시 실행 |
 | 콘솔에 `HTTP 401: unauthorized` | Access Key 가 서버 값과 다름. `pc-bridge\.env` 의 `AI_OFFICE_ACCESS_KEY` 를 고치고 다시 실행 (`--check` 로 확인) |
 | `서버에 연결하지 못했습니다` | 인터넷 연결·방화벽과 `AI_OFFICE_URL` 확인. 브리지는 죽지 않고 계속 다시 시도합니다 |
-| `로컬 CLI 를 찾을 수 없습니다 (claude)` | CLI 미설치 또는 PATH 문제. 새 cmd 창에서 `claude --version` / `codex --version` 확인 |
-| `CLI 가 실패했습니다 (종료 코드 1) … stderr:` | cmd 에서 직접 `claude -p` 또는 `codex exec --skip-git-repo-check -` 을 실행해 로그인 상태·오류 메시지 확인 |
-| 멘션했는데 답장이 없음 | 멘션 철자 확인: `@코덱스`(=`@codex`), `@클로드코드`(=`@클코`), `@피클`(=`@pickle`). 검은 창에 `[codex] 새 멘션…` / `[pickle] 새 멘션…` 로그가 뜨는지 확인. 방 화면은 몇 초마다 새로 고침됨 |
+| `로컬 CLI 를 찾을 수 없습니다 (claude)` | CLI 미설치 또는 PATH 문제. 새 cmd 창에서 `claude --version` / `codex --version` / `agy --version` 확인 |
+| `CLI 가 실패했습니다 (종료 코드 1) … stderr:` | cmd 에서 직접 `claude -p` 또는 `codex exec --skip-git-repo-check -` 또는 `agy --input-format stream-json --output-format stream-json` 을 실행해 로그인 상태·오류 메시지 확인 |
+| `[gemini]` 로그에 `agy 실행 실패` 또는 `'agy' is not recognized` | Antigravity CLI 미설치 또는 PATH 문제. 새 cmd 창에서 `agy --version` 으로 확인하고, 필요하면 `agy login` 으로 다시 로그인. `start-bridge.bat` 으로 실행하면 `%LOCALAPPDATA%\agy\bin` 을 PATH 에 자동으로 넣습니다 |
+| 멘션했는데 답장이 없음 | 멘션 철자 확인: `@코덱스`(=`@codex`), `@클로드코드`(=`@클코`), `@제미나이`(=`@제미니`=`@gemini`=`@agy`), `@피클`(=`@pickle`). 검은 창에 `[codex] 새 멘션…` / `[gemini] 새 멘션…` / `[pickle] 새 멘션…` 로그가 뜨는지 확인. 방 화면은 몇 초마다 새로 고침됨 |
 | `피클 패스키 로그인 전이라 …` 안내만 나옴 | `login-pickle.bat` 을 한 번 실행해 QR 로그인 → `pc-bridge\pickle-session.json` 생성 후 `start-bridge.bat` 다시 실행 |
 | `피클 로그인 세션이 끊겼습니다` | 세션 만료. `login-pickle.bat` 으로 다시 로그인하세요 (codex/claude-code 는 계속 동작) |
 | 패스키 QR이 안 뜨고 실패 | PC·폰 블루투스가 켜져 있는지, PC에 블루투스 어댑터가 있는지 확인. QR이 깨져 보이면 Windows Terminal에서 `login-pickle.bat` 실행. 패스키 도구 다운로드 실패면 인터넷 연결 확인 |
@@ -248,7 +254,7 @@ node pc-bridge\bridge.mjs --check
 - 피클 답장 내용은 피클 서버 → 이 PC → AI 오피스 방으로만 오가며, Access Key 로 보호된 AI 오피스 서버에 `POST /api/messages` 로 올라갑니다.
 - 패스키 도구는 aigit GitHub Release 에서 내려받고 SHA-256 체크섬이 일치할 때만 실행합니다. (MIT, `vendor/aigit/LICENSE`)
 - 키가 새었다고 생각되면 Cloudflare → `ai-office-api` → Settings → Variables and Secrets 에서 `ACCESS_KEY` 값을 바꾸고, 각 기기의 `.env` 도 새 값으로 바꾸세요.
-- 브리지는 이 PC의 `claude` / `codex` CLI 를 **이 PC 사용자 권한으로** 실행합니다. 방에 멘션을 보낼 수 있는 사람은 Access Key 를 가진 사람(= 본인)뿐입니다.
+- 브리지는 이 PC의 `claude` / `codex` / `agy` CLI 를 **이 PC 사용자 권한으로** 실행합니다. 방에 멘션을 보낼 수 있는 사람은 Access Key 를 가진 사람(= 본인)뿐입니다.
 
 ---
 

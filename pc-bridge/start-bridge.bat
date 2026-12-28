@@ -6,7 +6,7 @@ title AI Office PC Bridge
 rem ============================================================
 rem  AI Office PC Bridge launcher (double-click to run)
 rem  - moves to the repository root, so the default work folder
-rem    for codex / claude is this repository.
+rem    for codex / claude / agy is this repository.
 rem  - pickle is included automatically when pc-bridge\pickle-session.json
 rem    exists (run login-pickle.bat once to create it).
 rem  - any arguments are passed through, e.g.
@@ -25,6 +25,10 @@ if errorlevel 1 goto nonode
 rem Prefer the official Claude Code native install location (%USERPROFILE%\.local\bin)
 rem over an older or broken copy that may sit earlier on the system PATH.
 if exist "%USERPROFILE%\.local\bin" set "PATH=%USERPROFILE%\.local\bin;%PATH%"
+
+rem Prefer the official Antigravity CLI (agy, used for gemini) install location
+rem (%LOCALAPPDATA%\agy\bin) so that gemini can be found even if it is not on PATH.
+if exist "%LOCALAPPDATA%\agy\bin" set "PATH=%LOCALAPPDATA%\agy\bin;%PATH%"
 
 node "pc-bridge\bridge.mjs" %*
 set "RC=%ERRORLEVEL%"

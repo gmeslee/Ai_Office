@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 // ============================================================================
-// AI 오피스 PC 브리지 (pc-bridge) — 코덱스 · 클로드코드 · 피클 실시간 중계
+// AI 오피스 PC 브리지 (pc-bridge) — 코덱스 · 클로드코드 · 제미나이 · 피클 실시간 중계
 // ----------------------------------------------------------------------------
 // · Node.js 18 이상의 내장 모듈만 사용합니다. (npm install 불필요)
 // · 3초마다 AI 오피스 서버에 새 멘션이 왔는지 확인하고, 있으면 이 PC의
-//   로컬 CLI(claude / codex)를 비대화형으로 실행해 답장을 방에 올립니다.
+//   로컬 CLI(claude / codex / agy)를 비대화형으로 실행해 답장을 방에 올립니다.
 // · 피클은 패스키(QR) 로그인 세션(pickle-session.json)이 있으면 함께 3초마다
 //   확인해, 피클 1:1 방에 글을 보내고 <bubble> 답을 방(reply_to)에 올립니다.
 // · 피클 로그인(1회):  node pc-bridge/bridge.mjs pickle-login
@@ -26,7 +26,7 @@ import {
 } from './pickle-bridge.mjs';
 import { hasSession as hasPickleSession } from './pickle-passkey.mjs';
 
-const VERSION = '1.1.0';
+const VERSION = '1.2.0';
 const IS_WIN = process.platform === 'win32';
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const ENV_PATH = path.join(SCRIPT_DIR, '.env');
@@ -34,7 +34,7 @@ const STATE_PATH = path.join(SCRIPT_DIR, '.bridge-state.json');
 const PICKLE_SESSION_PATH = path.join(SCRIPT_DIR, 'pickle-session.json');
 
 const DEFAULT_URL = 'https://ai-office-api.gmeslee.workers.dev';
-const DEFAULT_AGENTS = 'codex,claude-code';
+const DEFAULT_AGENTS = 'codex,claude-code,gemini';
 const DEFAULT_INTERVAL_MS = 3000;
 const MIN_INTERVAL_MS = 500;
 const DEFAULT_TIMEOUT_SEC = 300;
@@ -46,8 +46,31 @@ const HEARTBEAT_MS = 4 * 60 * 1000;
 const MAX_SEEN_PER_AGENT = 300;
 const FETCH_TIMEOUT_MS = 15000;
 
+// Antigravity CLI(agy) --output-format stream-json 출력(NDJSON)에서 마지막 result 이벤트를 꺼냅니다.
+// (성공: { text }, 실패: { error })
+function parseAgyStreamOutput(stdout) {
+  let last = null;
+  for (const line of String(stdout || '').split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith('{')) continue;
+    try {
+      const ev = JSON.parse(trimmed);
+      if (ev && ev.event === 'result' && ev.result && typeof ev.result === 'object') last = ev.result;
+    } catch {
+      /* JSON 이 아닌 줄은 무시 */
+    }
+  }
+  if (!last) return { error: 'agy 응답에서 result 이벤트를 찾지 못했습니다.' };
+  if (String(last.status || '').toUpperCase() !== 'SUCCESS') {
+    const detail = last.error || last.status || '알 수 없는 오류';
+    return { error: `agy 실행 실패: ${clip(oneLine(detail), 300)}` };
+  }
+  return { text: String(last.response ?? '') };
+}
+
 // 에이전트 id → 로컬 CLI 실행 규격.
 // 프롬프트는 항상 stdin 으로 넘깁니다(긴 프롬프트·따옴표·한글 인용 문제 회피).
+// stdinJson: true 인 에이전트는 프롬프트를 NDJSON 한 줄로 감싸 stdin 으로 보냅니다.
 const CLI_SPECS = {
   codex: {
     display: '코덱스',
@@ -63,6 +86,18 @@ const CLI_SPECS = {
     winLine: 'claude -p',
     extraArgsVar: 'AI_OFFICE_CLAUDE_ARGS',
   },
+  gemini: {
+    display: '제미나이',
+    posixCmd: 'agy',
+    // Antigravity CLI: -p 없이 --input-format stream-json 을 주면 print 모드로 stdin 에서
+    // {"event":"user","message":{"content":"..."}} 한 줄을 읽고, stdout 으로 NDJSON 이벤트를 냅니다.
+    // (-p 는 프롬프트를 명령줄 인자로만 받아 Windows 에서 길이·따옴표 문제가 생깁니다)
+    posixArgs: ['--input-format', 'stream-json', '--output-format', 'stream-json'],
+    winLine: 'agy --input-format stream-json --output-format stream-json',
+    extraArgsVar: 'AI_OFFICE_GEMINI_ARGS',
+    stdinJson: true,
+    parseStdout: parseAgyStreamOutput,
+  },
 };
 
 const AGENT_ALIASES = {
@@ -73,6 +108,12 @@ const AGENT_ALIASES = {
   claude_code: 'claude-code',
   클로드코드: 'claude-code',
   클코: 'claude-code',
+  gemini: 'gemini',
+  제미나이: 'gemini',
+  제미니: 'gemini',
+  제미나이ai: 'gemini',
+  agy: 'gemini',
+  antigravity: 'gemini',
   pickle: 'pickle',
   피클: 'pickle',
 };
@@ -148,7 +189,7 @@ function usage() {
 
 옵션:
   --agents <목록>      감시할 에이전트 (쉼표로 구분). 기본: ${DEFAULT_AGENTS}
-                       사용 가능: codex(코덱스), claude-code(클로드코드), pickle(피클)
+                       사용 가능: codex(코덱스), claude-code(클로드코드), gemini(제미나이·agy), pickle(피클)
   --pickle             피클도 감시 (pickle-session.json 이 있으면 기본으로 자동 포함)
   --no-pickle          피클 감시 끄기
   --cwd <폴더>         로컬 CLI 를 실행할 작업 폴더. 기본: 현재 폴더
@@ -165,10 +206,11 @@ function usage() {
 환경변수 / pc-bridge/.env:
   AI_OFFICE_URL           서버 주소 (기본값 ${DEFAULT_URL})
   AI_OFFICE_ACCESS_KEY    Access Key (없으면 실행할 때 물어보고 .env 저장 여부를 묻습니다)
-  AI_OFFICE_AGENTS        기본 감시 에이전트 (예: codex,claude-code)
+  AI_OFFICE_AGENTS        기본 감시 에이전트 (예: codex,claude-code,gemini)
   AI_OFFICE_WORKDIR       기본 작업 폴더
   AI_OFFICE_CLAUDE_ARGS   claude 명령에 덧붙일 인자 (예: --model sonnet)
   AI_OFFICE_CODEX_ARGS    codex 명령에 덧붙일 인자 (예: --sandbox workspace-write)
+  AI_OFFICE_GEMINI_ARGS   agy 명령에 덧붙일 인자 (예: --model gemini-4-hydrogen-medium, --effort high)
   ENABLE_PICKLE           1 이면 피클 감시 켬, 0 이면 끔 (기본: pickle-session.json 이 있으면 켬)
   PICKLE_FAKE             1 이면 피클 서버 없이 시험용 가짜 응답
   AI_OFFICE_PASSKEY_BIN   패스키 도구 경로 직접 지정 (시험용)
@@ -176,6 +218,7 @@ function usage() {
 이 PC 에서 실행되는 명령 (프롬프트는 stdin 으로 전달):
   claude-code → claude -p
   codex       → codex exec --skip-git-repo-check -
+  gemini      → agy --input-format stream-json --output-format stream-json  (stdin 에 JSON 한 줄)
   pickle      → 피클 서버 1:1 방에 글 전송 → <bubble> 답을 모아 방에 올림
 
 종료: Ctrl+C  (감시 중인 에이전트를 offline 으로 바꾸고 종료합니다)
@@ -384,14 +427,14 @@ function buildConfig(opts) {
   const pickle = pickleWanted && pickleSessionReady;
   const pickleNotice =
     !pickle && !opts.noPickle && !envOff
-      ? '피클 패스키 로그인 전이라 codex/claude-code만 실행 중입니다. (피클 연결: pc-bridge\\login-pickle.bat 1회 실행)'
+      ? '피클 패스키 로그인 전이라 codex/claude-code/gemini만 실행 중입니다. (피클 연결: pc-bridge\\login-pickle.bat 1회 실행)'
       : '';
 
   if (!agents.length && !pickle) {
     if (opts.pickle || explicitPickle) {
       fail('피클을 감시하려면 먼저 pc-bridge\\login-pickle.bat 으로 패스키 로그인을 해 주세요.');
     }
-    fail('감시할 에이전트가 없습니다. 예: --agents codex,claude-code');
+    fail(`감시할 에이전트가 없습니다. 예: --agents ${DEFAULT_AGENTS}`);
   }
 
   const workdir = path.resolve(opts.cwd || getVar('AI_OFFICE_WORKDIR') || process.cwd());
@@ -834,7 +877,11 @@ function runCli(agentId, prompt, cfg, note, api) {
       /* EPIPE 등 무시 */
     });
     try {
-      child.stdin.end(prompt, 'utf8');
+      // gemini(agy)는 stdin 에 NDJSON 사용자 메시지 한 줄을 요구합니다.
+      const stdinText = spec.stdinJson
+        ? JSON.stringify({ event: 'user', message: { content: prompt } }) + '\n'
+        : prompt;
+      child.stdin.end(stdinText, 'utf8');
     } catch {
       /* ignore */
     }
@@ -903,7 +950,14 @@ async function handleAgent(agentId, cfg, api) {
       return;
     }
 
-    const answer = String(result.stdout || '').replace(/\r\n/g, '\n').trim();
+    const parsed = spec.parseStdout ? spec.parseStdout(result.stdout) : null;
+    if (parsed && parsed.error) {
+      log(`[${agentId}] ${parsed.error}`);
+      const tail = (result.stderr || '').trim().split(/\r?\n/).filter(Boolean).slice(-2).join(' | ');
+      if (tail) log(`  stderr: ${clip(tail, 300)}`);
+      return;
+    }
+    const answer = String(parsed ? parsed.text : result.stdout || '').replace(/\r\n/g, '\n').trim();
     if (!answer) {
       log(`[${agentId}] CLI 가 빈 답변을 냈습니다 — 방에 올리지 않았습니다.`);
       const tail = (result.stderr || '').trim().split(/\r?\n/).filter(Boolean).slice(-2).join(' | ');
