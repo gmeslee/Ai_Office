@@ -21,8 +21,6 @@ export const PICKLE_MEMBER_NAMES = {
   muse: '뮤즈',
   dots: '닷츠',
   duet: '듀엣',
-  gpt: 'GPT',
-  claude: '클로드',
   codex: '코덱스',
   'claude-code': '클로드코드',
   gemini: '제미나이',

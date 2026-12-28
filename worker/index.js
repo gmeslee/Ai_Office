@@ -10,9 +10,9 @@ class HttpError extends Error {
   }
 }
 
-// 2026-12-16 9인 체제: 비서 4(피클·뮤즈·닷츠·듀엣) + 대화 2(GPT·클로드) + 코딩 2(코덱스·클로드코드) + 제미나이
-const AGENTS = ['pickle', 'muse', 'dots', 'duet', 'gpt', 'claude', 'codex', 'claude-code', 'gemini'];
-// 멘션: 영문 핸들(@claude / @claude-code)과 한국어 이름(@클로드 / @클로드코드)을 모두 인정합니다.
+// 2026-12-28 7인 체제: 비서 4(피클·뮤즈·닷츠·듀엣) + 코딩 2(코덱스·클로드코드) + 제미나이
+const AGENTS = ['pickle', 'muse', 'dots', 'duet', 'codex', 'claude-code', 'gemini'];
+// 멘션: 영문 핸들(@claude-code)과 한국어 이름(@클로드코드)을 모두 인정합니다.
 // 긴 이름을 먼저 두어야 '클로드코드'가 '클로드'로 잘리지 않습니다(추출은 토큰 앞에서부터 긴 후보부터 확인).
 const ALIASES = {
   all: 'all', 전체: 'all', 모두: 'all', 다들: 'all',
@@ -20,8 +20,6 @@ const ALIASES = {
   muse: 'muse', 뮤즈: 'muse', '뮤즈ai': 'muse',
   dots: 'dots', 닷츠: 'dots', 닷스: 'dots', '닷츠ai': 'dots',
   duet: 'duet', 듀엣: 'duet', 클로드듀엣: 'duet', 'claudeduet': 'duet',
-  gpt: 'gpt', 지피티: 'gpt', 챗gpt: 'gpt', chatgpt: 'gpt', '챗지피티': 'gpt',
-  claude: 'claude', 클로드: 'claude',
   codex: 'codex', 코덱스: 'codex',
   'claude-code': 'claude-code', claudecode: 'claude-code',
   클로드코드: 'claude-code', 클코: 'claude-code',
@@ -561,7 +559,7 @@ const MCP_TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
-        agent: { type: 'string', enum: AGENTS, description: '내 멤버 id (예: claude, gpt, pickle)' },
+        agent: { type: 'string', enum: AGENTS, description: '내 멤버 id (예: codex, gemini, pickle)' },
         mark: { type: 'boolean', default: true, description: '읽음 처리 여부 (기본 true)' },
         limit: { type: 'integer', minimum: 1, maximum: 200, default: 200, description: '최대 조회 개수' },
       },
