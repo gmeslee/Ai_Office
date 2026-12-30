@@ -75,8 +75,8 @@ const CLI_SPECS = {
   codex: {
     display: '코덱스',
     posixCmd: 'codex',
-    posixArgs: ['exec', '--skip-git-repo-check', '-'], // '-' = stdin 전체를 프롬프트로 읽음
-    winLine: 'codex exec --skip-git-repo-check -',
+    posixArgs: ['exec', '--ephemeral', '--skip-git-repo-check', '-'], // '-' = stdin 전체를 프롬프트로 읽음
+    winLine: 'codex exec --ephemeral --skip-git-repo-check -',
     extraArgsVar: 'AI_OFFICE_CODEX_ARGS',
   },
   'claude-code': {
@@ -215,7 +215,7 @@ function usage() {
 
 이 PC 에서 실행되는 명령 (프롬프트는 stdin 으로 전달):
   claude-code → claude -p
-  codex       → codex exec --skip-git-repo-check -
+  codex       → codex exec --ephemeral --skip-git-repo-check -
   gemini      → agy --input-format stream-json --output-format stream-json  (stdin 에 JSON 한 줄)
   pickle      → 피클 서버 1:1 방에 글 전송 → <bubble> 답을 모아 방에 올림
 
